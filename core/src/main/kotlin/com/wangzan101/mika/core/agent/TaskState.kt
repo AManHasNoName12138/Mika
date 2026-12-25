@@ -1,7 +1,10 @@
 package com.wangzan101.mika.core.agent
 
-import com.wangzan101.mika.core.gate.ConfirmationRequest
-import com.wangzan101.mika.core.verify.AnswerSource
+import com.wangzan101.mika.core.safety.gate.ConfirmationRequest
+import com.wangzan101.mika.core.safety.verify.AnswerSource
+
+/** 按首轮清单的顺序编号（从 1 开始）；仅包含模型已用证据确认的目标。 */
+data class GoalChecklist(val items: List<String>, val confirmed: Set<Int>, val stale: Boolean)
 
 /** 不经模型、一下做好几步时的进度,任务卡片和通知据此写明在干什么。 */
 sealed interface RunProgress {
@@ -10,7 +13,7 @@ sealed interface RunProgress {
     /** 一次执行模型给的 [steps] 步(do_steps)。 */
     data class Batch(val steps: Int) : RunProgress
     /** 主模型随工作回报的任务数量/边界进度;[name] 与 [boundary] 已按用户语言书写。 */
-    data class Task(val name: String, val done: Int?, val total: Int?, val boundary: String?) : RunProgress {
+    data class Task(val name: String, val done: Int?, val total: Int?, val boundary: String?, val goals: GoalChecklist? = null) : RunProgress {
         val display: String get() = listOfNotNull(
             name.ifBlank { null },
             done?.let { d -> total?.let { "$d/$it" } ?: d.toString() },
@@ -36,11 +39,13 @@ sealed interface TaskState {
      * [reason] 是模型给这次调用写的用意(调用参数里的 reason);没写时为 null。
      * [narration] 是模型随这次调用写的话(进度说明,不是回答);界面上「在做什么」先用它,没有再用 [reason]。
      * [preview] 是当前模型请求已流出的可见文字，尚未确认是最终答复还是工具进度。
+     * [mcpConnector] 是此刻正在调用的外部 MCP 连接器(配置里的名字);只在调用进行期间非空。
      */
     data class Running(
         val step: Int, val note: String, val tool: String? = null, val progress: RunProgress? = null, val reason: String? = null,
         val narration: String? = null,
         val preview: String? = null,
+        val mcpConnector: String? = null,
     ) : TaskState
     /** 一个能力的前置条件此刻不满足,停在这里等(见 [GateReason]);条件满足或用户点了继续后恢复 Running。 */
     data class Held(val reason: GateReason) : TaskState
@@ -51,14 +56,14 @@ sealed interface TaskState {
     ) : TaskState
     data class WaitingInput(val prompt: String, val options: List<String>? = null) : TaskState
     /**
-     * 等用户同意一次要花钱的操作(只能同意这一次);用 [AgentLoop.answerConfirmation] 回答,等到回答、取消或超时(超时按不同意)。
+     * 等用户同意一次要花钱或工具声明要问的操作;用 [AgentLoop.answerConfirmation] 回答,等到回答、取消或超时(超时按不同意)。
+     * [taskWide] 时卡片多给「这次任务内同类都允许」(见 [com.wangzan101.mika.core.action.Risk.taskWide]),否则只能同意这一次。
      */
-    data class WaitingConfirmation(val request: ConfirmationRequest) : TaskState
+    data class WaitingConfirmation(val request: ConfirmationRequest, val taskWide: Boolean = false) : TaskState
     /**
-     * 模型不带工具调用的回复就是 [answer](原样给用户看)。核对有三种结果:
-     * [reviewed] 为 false 是什么也没核对(聊天、回答里没有可核对的值、也没请核查模型),这时 [verified] 也是 false,界面不打标;
-     * 核对过而且都对上时 [verified] 为 true;核对过却没能核实时 [verified] 为 false,[note] 是原因。
-     * [unconfirmed] 是退回一次后仍没对上的那几处(回答照样交出,这几处标成未确认)。
+     * 模型不带工具调用的回复就是 [answer](原样给用户看)。回答交出前不另作核对:循环交出的 [reviewed]、[verified] 都是 false,界面不打标。
+     * [verified]、[note]、[unconfirmed] 留着读旧对话:以前的版本会核对回答,核实了的 [verified] 为 true,
+     * 没能核实的 [note] 是原因,[unconfirmed] 是当时没对上、标成未确认的那几处。
      * [sources] 是代码从证据账本里找到的、支撑回答的那几次读取(模型不写依据)。
      * 学东西(经验路线、个人技能、App 知识)看判过的结局,不看这里的核对,见 [LearnGate]。
      */
@@ -71,7 +76,7 @@ sealed interface TaskState {
         val doubtful: Boolean get() = reviewed && !verified
     }
     /** [kind] 由产生失败的代码自己给出,不从 [reason] 文字里猜。 */
-    data class Failed(val reason: String, val kind: FailKind) : Terminal
+    data class Failed(val reason: String, val kind: FailKind, val code: FailureCode? = null) : Terminal
     data object Cancelled : Terminal
 }
 
@@ -79,16 +84,24 @@ sealed interface TaskState {
  * 为什么停下来等:由给出这个前置条件的能力定(核心不认识具体是什么)。[code] 是运行记录里 state 事件的名字,
  * [why] 是给用户看的说明(可为空),[resumable] 为 true 时用户可以点「继续」,否则条件满足后自动继续。
  * [needsYou] 为 true 时要用户在手机上动一下手才能接着做(界面上算「要你处理」,不只是等条件)。
+ * [ref] 是点了这条原因要跳去的对话(目前只有等座位用:等的是哪个对话在用手机);没有就不跳。
  */
-data class GateReason(val code: String, val why: String = "", val resumable: Boolean = false, val needsYou: Boolean = false) {
+data class GateReason(val code: String, val why: String = "", val resumable: Boolean = false, val needsYou: Boolean = false, val ref: String? = null) {
     /** 还没开始、排在开始队列里(并行已满、同一对话已有任务):轮到时自动开始,点「继续」不能让它插队。 */
     val queued: Boolean get() = code == QUEUED
 
+    /** 已经开始、等别的任务用完手机(手机座位满了):仍算在干活,不算排队、不要你处理;轮到时自动接着做。 */
+    val waitingSeat: Boolean get() = code == WAITING_SEAT
+
     companion object {
         const val QUEUED = "queued"
+        const val WAITING_SEAT = "waiting_seat"
 
         /** 排队等开始;[why] 是给用户看的那句(比如前面还有几个任务)。 */
         fun queued(why: String) = GateReason(QUEUED, why)
+
+        /** 等手机座位;[why] 写在等谁,[ref] 是那个对话。 */
+        fun waitingSeat(why: String, ref: String?) = GateReason(WAITING_SEAT, why, ref = ref)
     }
 }
 
@@ -101,6 +114,10 @@ enum class FailKind {
     /** 操作保护触发,安全停止。 */
     Guard,
     StepLimit,
+    /** 每任务或每服务商的 Token 预算用完；不再发收尾请求。 */
+    TokenLimit,
+    /** 定时任务跑过了设置里的最长运行时间,停下;和预算用完一样,说明不了做法灵不灵。 */
+    TimeLimit,
     /** 运行环境不满足或出错(手机操作助手、无障碍、没配模型、虚拟屏断开等)。 */
     Environment,
     /**

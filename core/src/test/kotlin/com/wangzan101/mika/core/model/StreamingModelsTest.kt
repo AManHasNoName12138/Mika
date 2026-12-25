@@ -111,7 +111,7 @@ class StreamingModelsTest {
             """{"input_tokens":5,"cache_creation_input_tokens":20,"cache_read_input_tokens":100,"output_tokens":7}""",
         ))
         server.enqueue(reply("", """{"input_tokens":7,"output_tokens":2}"""))
-        assertEquals(Usage(10682, 510), anthropic().completeStreaming("s", user, emptyList()) {}.usage)
+        assertEquals(Usage(10682, 510, cacheReported = true), anthropic().completeStreaming("s", user, emptyList()) {}.usage)
         assertEquals(Usage(110, 5, 100), anthropic().completeStreaming("s", user, emptyList()) {}.usage)
         assertEquals(Usage(125, 7, 100), anthropic().completeStreaming("s", user, emptyList()) {}.usage)
         assertEquals(Usage(7, 2), anthropic().completeStreaming("s", user, emptyList()) {}.usage)
@@ -222,5 +222,10 @@ class StreamingModelsTest {
         val retried = server.takeRequest().body.readUtf8()
         assertTrue(retried.contains("\"stream\":true"))
         assertTrue(!retried.contains("stream_options"))
+        // 被拒过就记住:这个模型之后的流式请求不再带,不必每次先挨一个 400
+        server.enqueue(stream("""{"choices":[{"delta":{"content":"再来"},"finish_reason":"stop"}]}""", "[DONE]"))
+        assertEquals(listOf(Part.Text("再来")), model.completeStreaming("s", user, emptyList()) {}.parts)
+        assertTrue(!server.takeRequest().body.readUtf8().contains("stream_options"))
+        assertEquals(3, server.requestCount)
     }
 }

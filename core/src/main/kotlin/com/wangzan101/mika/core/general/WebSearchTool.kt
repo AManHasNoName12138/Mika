@@ -1,12 +1,13 @@
 package com.wangzan101.mika.core.general
 
-import com.wangzan101.mika.core.observation.ObsKind
-import com.wangzan101.mika.core.observation.Observation
-import com.wangzan101.mika.core.observation.Place
-import com.wangzan101.mika.core.observation.Trust
-import com.wangzan101.mika.core.observation.Untrusted
+import com.wangzan101.mika.core.screen.observation.ObsKind
+import com.wangzan101.mika.core.screen.observation.Observation
+import com.wangzan101.mika.core.screen.observation.Place
+import com.wangzan101.mika.core.screen.observation.Trust
+import com.wangzan101.mika.core.screen.observation.Untrusted
+import com.wangzan101.mika.core.prompt.Feedback
 import com.wangzan101.mika.core.prompt.Prompts
-import com.wangzan101.mika.core.search.HttpWebSearch
+import com.wangzan101.mika.core.search.WebSearch
 import com.wangzan101.mika.core.search.WebSearchResult
 import com.wangzan101.mika.core.tool.AgentTool
 import com.wangzan101.mika.core.tool.Args
@@ -30,10 +31,10 @@ internal object WebSearchTool : AgentTool {
     override val offScreen = true
     override val concurrency = Concurrency.ParallelSafe
     override val def = ToolDef(
-        "web_search", Prompts.tool("web_search", "maxCount" to HttpWebSearch.MAX_COUNT),
+        "web_search", Prompts.tool("web_search", "maxCount" to WebSearch.MAX_COUNT),
         mapOf(
             "query" to str("Words to search for, 1-500 characters."),
-            "count" to int("Optional result count, 1-${HttpWebSearch.MAX_COUNT} (default 5).", 1, HttpWebSearch.MAX_COUNT),
+            "count" to int("Optional result count, 1-${WebSearch.MAX_COUNT} (default 5).", 1, WebSearch.MAX_COUNT),
         ),
         listOf("query"),
     )
@@ -42,7 +43,7 @@ internal object WebSearchTool : AgentTool {
 
     override suspend fun execute(a: Args, ctx: ToolContext): ToolExecution {
         val query = a.str("query", max = 500)!!
-        val count = (a.int("count", 1, HttpWebSearch.MAX_COUNT) ?: 5).coerceIn(1, HttpWebSearch.MAX_COUNT)
+        val count = (a.int("count", 1, WebSearch.MAX_COUNT) ?: 5).coerceIn(1, WebSearch.MAX_COUNT)
         return when (val result = checkNotNull(ctx.config.webSearch).search(query, count)) {
             is WebSearchResult.Success -> {
                 ToolExecution(
@@ -55,7 +56,9 @@ internal object WebSearchTool : AgentTool {
                                 put("snippet", Untrusted.wrap(hit.snippet))
                             }
                         }))
-                        if (result.hits.isEmpty()) put("hint", "No results. Try a different query or use the browser tools to search.")
+                        when {
+                            result.hits.isEmpty() -> put("hint", "No results. Try a different query or use the browser tools to search.")
+                        }
                     },
                     observations = result.hits.map { hit ->
                         Observation(

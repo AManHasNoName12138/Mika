@@ -15,6 +15,36 @@ class KeyguardFieldsTest {
             "com.android.keyguard.PasswordTextView", true, false, false))
     }
 
+    @Test fun editableStockPinEntryIsOnlyAPin() {
+        // 有的系统把原版 PasswordTextView 报成 editable、不报数字输入类型,仍是 PIN 框,不能同时算成密码框(#881)
+        val id = "com.android.systemui:id/pinEntry"
+        val cls = "com.android.keyguard.PasswordTextView"
+        assertTrue(KeyguardFields.matches(CredentialKind.Pin, id, cls, true, true, false, digitPad = true))
+        assertFalse(KeyguardFields.matches(CredentialKind.Password, id, cls, true, true, false, digitPad = true))
+        assertTrue(KeyguardFields.matches(CredentialKind.Pin, id, cls, true, true, false))
+        assertFalse(KeyguardFields.matches(CredentialKind.Password, id, cls, true, true, false))
+    }
+
+    @Test fun editableOemPinEntryEditTextWithDigitPadIsOnlyAPin() {
+        val id = "com.android.systemui:id/pinEntry"
+        assertTrue(KeyguardFields.matches(CredentialKind.Pin, id, "android.widget.EditText", true, true, false, untyped = false, digitPad = true))
+        assertFalse(KeyguardFields.matches(CredentialKind.Password, id, "android.widget.EditText", true, true, false, untyped = false, digitPad = true))
+    }
+
+    @Test fun stockAndroid17PinEntryTextViewUsesTheDigitPad() {
+        val id = "com.android.systemui:id/pinEntry"
+        assertTrue(KeyguardFields.matches(CredentialKind.Pin, id,
+            "android.widget.TextView", true, false, false, untyped = true, digitPad = true))
+        assertFalse(KeyguardFields.matches(CredentialKind.Password, id,
+            "android.widget.TextView", true, false, false, untyped = true, digitPad = true))
+        assertFalse(KeyguardFields.matches(CredentialKind.Pin, id,
+            "android.widget.TextView", true, false, false, untyped = false, digitPad = true))
+        assertFalse(KeyguardFields.matches(CredentialKind.Pin, id,
+            "android.widget.TextView", true, false, false, untyped = true, digitPad = false))
+        assertFalse(KeyguardFields.matches(CredentialKind.Pin, "com.android.systemui:id/unknown",
+            "android.widget.TextView", true, false, false, untyped = true, digitPad = true))
+    }
+
     @Test fun editablePasswordAndPinHaveDistinctTypes() {
         assertTrue(KeyguardFields.matches(CredentialKind.Password, "com.android.systemui:id/passwordEntry", "android.widget.EditText", true, true, false))
         assertTrue(KeyguardFields.matches(CredentialKind.Pin, "com.android.systemui:id/pinEntry", "android.widget.EditText", true, true, true))
@@ -50,6 +80,9 @@ class KeyguardFieldsTest {
         assertEquals('1', KeyguardFields.digitKey("1", null))
         assertEquals('2', KeyguardFields.digitKey(null, "2 ABC"))
         assertEquals('0', KeyguardFields.digitKey(" 0 ", "0 +"))
+        // 键上的数字按本地写法写(阿拉伯-印度数字、波斯数字)一样认,给回 ASCII 数字
+        assertEquals('2', KeyguardFields.digitKey("٢", null))
+        assertEquals('7', KeyguardFields.digitKey(null, "۷ PQRS"))
         assertNull(KeyguardFields.digitKey("12:30", null))
         assertNull(KeyguardFields.digitKey("5G", null))
         assertNull(KeyguardFields.digitKey("", "Enter"))

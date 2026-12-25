@@ -1,13 +1,13 @@
 package com.wangzan101.mika.core.tool
 
 import com.wangzan101.mika.core.model.Part
-import com.wangzan101.mika.core.uistate.ActionResult
-import com.wangzan101.mika.core.uistate.ScreenDiagnosis
-import com.wangzan101.mika.core.uistate.ScreenPort
-import com.wangzan101.mika.core.uistate.ScreenSnapshot
-import com.wangzan101.mika.core.uistate.UiElement
-import com.wangzan101.mika.core.vision.JvmTestImageOps
-import com.wangzan101.mika.core.vision.ModelImage
+import com.wangzan101.mika.core.screen.uistate.ActionResult
+import com.wangzan101.mika.core.screen.uistate.ScreenDiagnosis
+import com.wangzan101.mika.core.screen.uistate.ScreenPort
+import com.wangzan101.mika.core.screen.uistate.ScreenSnapshot
+import com.wangzan101.mika.core.screen.uistate.UiElement
+import com.wangzan101.mika.core.screen.vision.JvmTestImageOps
+import com.wangzan101.mika.core.screen.vision.ModelImage
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonArray
@@ -60,7 +60,7 @@ class ToolDispatcherFrameTest {
         val back = d.execute(call("view_past_screens", """{"ids":[$id]}"""))
         assertEquals(1, back.images.size)
         // 发给模型时按统一编码:JPEG,长边 1280
-        val part = d.modelImage(r.images.single(), r.imageIds.single())
+        val part = d.modelImage(r.images.single(), r.imageIds.single()) as Part.Image
         assertEquals("image/jpeg", part.mime)
         assertEquals(1280, maxOf(part.width, part.height))
         assertEquals(id.toInt(), part.screenshotId)
@@ -189,7 +189,9 @@ class ToolDispatcherFrameTest {
         val action = d.execute(call("phone_back"))
         assertTrue(action.images.isEmpty())
         assertTrue("snapshotId" in action.content["screen"]!!.jsonObject)
-        assertEquals(2, s.shots)
+        assertEquals(3, s.shots) // 新增操作前回放帧；操作后复用已有记录帧，不重复截图
+        assertTrue(action.playback?.before != null)
+        assertTrue(action.playback?.after === action.frame)
         assertEquals(1, d.execute(call("phone_screenshot")).images.size) // 模型发现歧义时仍可主动补图
     }
 
@@ -219,7 +221,7 @@ class ToolDispatcherFrameTest {
     @Test fun noOpsSendsOriginalWithSniffedType() {
         val png = byteArrayOf(0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(), 13, 10, 26, 10, 0, 0, 0, 13,
             'I'.code.toByte(), 'H'.code.toByte(), 'D'.code.toByte(), 'R'.code.toByte(), 0, 0, 4, 200.toByte(), 0, 0, 10, 140.toByte())
-        val p = ModelImage.part(png, null, 3)
+        val p = ModelImage.part(png, null, 3) as Part.Image
         assertEquals("image/png", p.mime)
         assertEquals(1224 to 2700, p.width to p.height)
         assertEquals(3, p.screenshotId)

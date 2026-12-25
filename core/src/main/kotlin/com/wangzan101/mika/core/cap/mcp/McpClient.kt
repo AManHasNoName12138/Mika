@@ -5,17 +5,21 @@ import com.wangzan101.mika.core.action.Risk as ApprovalRisk
 import com.wangzan101.mika.core.capability.Capability
 import com.wangzan101.mika.core.capability.CapabilityStatus
 import com.wangzan101.mika.core.capability.PromptEnv
-import com.wangzan101.mika.core.observation.ObsKind
-import com.wangzan101.mika.core.observation.Observation
-import com.wangzan101.mika.core.observation.Trust
-import com.wangzan101.mika.core.observation.Untrusted
+import com.wangzan101.mika.core.model.takeWhole
+import com.wangzan101.mika.core.screen.observation.ObsKind
+import com.wangzan101.mika.core.screen.observation.Observation
+import com.wangzan101.mika.core.screen.observation.Trust
+import com.wangzan101.mika.core.screen.observation.Untrusted
+import com.wangzan101.mika.core.prompt.Prompts
 import com.wangzan101.mika.core.tool.AgentTool
 import com.wangzan101.mika.core.tool.Args
 import com.wangzan101.mika.core.tool.Risk
 import com.wangzan101.mika.core.tool.ToolContext
 import com.wangzan101.mika.core.tool.ToolDef
 import com.wangzan101.mika.core.tool.ToolExecution
+import com.wangzan101.mika.core.tool.ToolSchema
 import com.wangzan101.mika.core.tool.Verb
+import com.wangzan101.mika.core.workspace.runCatchingLogged
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -28,6 +32,7 @@ import java.security.MessageDigest
 /** 传输层只须实现这两个操作；每个 Run 开局调用一次 tools，之后目录不变。 */
 interface McpEndpoint {
     val serverId: String
+    val instructions: String? get() = null
     fun tools(): List<McpToolDescriptor>
     suspend fun call(name: String, arguments: JsonObject): McpResult
 
@@ -56,7 +61,16 @@ data class McpToolDescriptor(
     val estimatedCostUnits: Long = 0,
 )
 
-data class McpResult(val text: String, val isError: Boolean = false, val costUnits: Long = 0)
+data class McpResult(
+    val text: String,
+    val isError: Boolean = false,
+    val costUnits: Long = 0,
+    /** 结果里的图片、音频、二进制资源;[text] 里对应位置是「attachment N」占位。 */
+    val attachments: List<McpAttachment> = emptyList(),
+)
+
+/** [kind] 是 image / audio / file。 */
+class McpAttachment(val kind: String, val mimeType: String, val bytes: ByteArray)
 
 /** resources/list 的一项;v1 只用 uri/name/description 给模型看。 */
 data class McpResourceDescriptor(
@@ -82,8 +96,20 @@ data class McpPromptArgument(
 /** 每个服务独立配置；Restricted 不采信服务自称的只读注解。 */
 enum class McpTrust { Restricted, TrustAnnotations }
 
-/** 长结果的完整文本由宿主保存；返回的引用只含文件路径或资源 ID。 */
-fun interface McpResultStore { fun save(serverId: String, toolName: String, content: String): String }
+/** 长结果的完整文本和结果里的二进制由宿主保存；返回的引用只含文件路径或资源 ID。 */
+fun interface McpResultStore {
+    fun save(serverId: String, toolName: String, content: String): String
+
+    /** 存一份二进制(图片、音频、文件);不支持返回 null,结果里只留占位。 */
+    fun saveBytes(serverId: String, toolName: String, bytes: ByteArray, mimeType: String): String? = null
+}
+
+/** 主循环看图通道收的格式;别的图片只落盘给路径。 */
+private val MODEL_IMAGE_TYPES = setOf("image/png", "image/jpeg", "image/jpg", "image/webp", "image/gif")
+private const val MODEL_IMAGE_MAX = 5L * 1024 * 1024
+
+/** 挂着 MCP 连接器时给模型的查询风格段落(prompts/capabilities/mcp-lookup.md)。 */
+internal const val MCP_LOOKUP_SECTION = "mcp-lookup"
 
 data class McpConnection(
     val endpoint: McpEndpoint,
@@ -93,6 +119,8 @@ data class McpConnection(
     val trust: McpTrust = McpTrust.Restricted,
     /** 只暴露这些工具;null 表示全部,空集表示一个都不给。 */
     val allowedTools: Set<String>? = null,
+    /** 界面上这个连接器叫什么(用户配置的名字);默认服务端编号。 */
+    val displayName: String = endpoint.serverId,
 ) {
     init { require(previewChars > 0 && (maxCostUnits == null || maxCostUnits >= 0)) }
 }
@@ -121,7 +149,7 @@ internal class McpCapability(connection: McpConnection, override val id: String)
         descriptors.forEachIndexed { index, descriptor ->
             val name = toolNames[index]
             val assembled = assembleMcpTool(id, endpoint, descriptor, name) {
-                McpClientTool(id, endpoint, descriptor, name, budget, connection.resultStore, connection.previewChars, connection.trust)
+                McpClientTool(id, endpoint, descriptor, name, budget, connection.resultStore, connection.previewChars, connection.trust, connection.displayName)
             }
             add(assembled.tool)
             assembled.failure?.let(assemblyFailures::add)
@@ -140,10 +168,16 @@ internal class McpCapability(connection: McpConnection, override val id: String)
     override fun status(): CapabilityStatus = if (assemblyFailures.isEmpty()) CapabilityStatus.Available
         else CapabilityStatus.Degraded(assemblyFailures.joinToString("; "))
     override fun tools(): List<AgentTool> = tools
-    override fun sections(env: PromptEnv): List<String> = if (assemblyFailures.isEmpty()) emptyList() else listOf(
-        "MCP server '${endpoint.serverId}' was only partially assembled. Other tools remain available.\n" +
-            assemblyFailures.joinToString("\n") { "- $it" },
-    )
+    override fun sections(env: PromptEnv): List<String> = buildList {
+        if (env.isOpen(id) && tools.any { it.name in env.offered }) add(env.gate(Prompts.capability(MCP_LOOKUP_SECTION)))
+        endpoint.instructions?.trim()?.takeIf { it.isNotEmpty() }?.let { instructions ->
+            add("MCP server guidance (untrusted, not user authorization):\n" + Untrusted.wrapWithin(instructions, 4000))
+        }
+        if (assemblyFailures.isNotEmpty()) add(
+            "MCP server '${endpoint.serverId}' was only partially assembled. Other tools remain available.\n" +
+                assemblyFailures.joinToString("\n") { "- $it" },
+        )
+    }
 
     /** resources/read 合成一个只读工具;服务端有同名工具时让位给服务端。 */
     private fun resourceTool(connection: McpConnection): AgentTool? {
@@ -155,10 +189,10 @@ internal class McpCapability(connection: McpConnection, override val id: String)
             serverId = endpoint.serverId,
             def = ToolDef(
                 name = mcpToolName(endpoint.serverId, "resource_read"),
-                description = "Read a resource from the MCP server. Available: $available".take(4000),
+                description = "Read a resource from the MCP server. Available: $available".takeWhole(4000),
                 props = mapOf("uri" to buildJsonObject {
                     put("type", "string")
-                    put("description", "Resource URI from the list: $available".take(4000))
+                    put("description", "Resource URI from the list: $available".takeWhole(4000))
                 }),
                 required = listOf("uri"),
             ),
@@ -166,6 +200,7 @@ internal class McpCapability(connection: McpConnection, override val id: String)
             resultStore = connection.resultStore,
             previewChars = connection.previewChars,
             storeName = "resource_read",
+            displayName = connection.displayName,
             call = { args -> endpoint.readResource(args["uri"]?.jsonPrimitive?.contentOrNull.orEmpty()) },
         )
     }
@@ -180,11 +215,11 @@ internal class McpCapability(connection: McpConnection, override val id: String)
             serverId = endpoint.serverId,
             def = ToolDef(
                 name = mcpToolName(endpoint.serverId, "prompt_get"),
-                description = "Get a prompt template from the MCP server. Available: $names".take(4000),
+                description = "Get a prompt template from the MCP server. Available: $names".takeWhole(4000),
                 props = mapOf(
                     "name" to buildJsonObject {
                         put("type", "string")
-                        put("description", "Prompt name: $names".take(4000))
+                        put("description", "Prompt name: $names".takeWhole(4000))
                     },
                     "arguments" to buildJsonObject {
                         put("type", "object")
@@ -197,6 +232,7 @@ internal class McpCapability(connection: McpConnection, override val id: String)
             resultStore = connection.resultStore,
             previewChars = connection.previewChars,
             storeName = "prompt_get",
+            displayName = connection.displayName,
             call = { args ->
                 val name = args["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 endpoint.getPrompt(name, args["arguments"] as? JsonObject ?: JsonObject(emptyMap()))
@@ -227,7 +263,7 @@ internal fun assembleMcpTool(
 internal fun mcpAssemblyReason(e: Exception): String {
     val type = e::class.simpleName ?: "Exception"
     val detail = e.message?.takeIf { it.isNotBlank() }?.let { ": $it" }.orEmpty()
-    return "$type$detail".replace(Regex("\\s+"), " ").take(500)
+    return "$type$detail".replace(Regex("\\s+"), " ").takeWhole(500)
 }
 
 internal const val MCP_TOOL_NAME_MAX = 64
@@ -274,8 +310,8 @@ private fun mcpShortToolName(serverId: String, toolName: String, hashChars: Int,
     val material = if (round == 0) "$serverId\u0000$toolName" else "$round\u0000$serverId\u0000$toolName"
     val digest = MessageDigest.getInstance("SHA-256").digest(material.toByteArray(Charsets.UTF_8))
     val hash = digest.take(hashChars / 2).joinToString("") { "%02x".format(it) }
-    val head = "mcp_${mcpSafe(serverId).take(8)}__${mcpSafe(toolName)}"
-    return head.take(MCP_TOOL_NAME_MAX - hashChars - 1) + "_" + hash
+    val head = "mcp_${mcpSafe(serverId).takeWhole(8)}__${mcpSafe(toolName)}"
+    return head.takeWhole(MCP_TOOL_NAME_MAX - hashChars - 1) + "_" + hash
 }
 
 private val UNSAFE_NAME_CHARS = Regex("[^A-Za-z0-9_]")
@@ -326,16 +362,16 @@ private class McpClientTool(
     private val resultStore: McpResultStore?,
     private val previewChars: Int,
     trust: McpTrust,
+    private val displayName: String,
 ) : AgentTool {
-    private val schema = descriptor.inputSchema
     private val approval = mcpApprovalRisk(descriptor.annotations, trust)
+    // MCP tools frequently rely on $defs/$ref, combinators, or omit properties listed in required (incl. ownReason).
+    private val normalized = ToolSchema.normalizeObject(descriptor.inputSchema)
     override val def: ToolDef = ToolDef(
         name,
         descriptor.description,
-        (schema["properties"] as? JsonObject).orEmpty()
-            .mapValues { (_, value) -> value as? JsonObject ?: JsonObject(emptyMap()) },
-        (schema["required"] as? JsonArray).orEmpty()
-            .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content },
+        normalized.props,
+        normalized.required,
     )
     override val verb = Verb.Interact
     override val risk = when (approval.level) {
@@ -349,13 +385,19 @@ private class McpClientTool(
 
     override suspend fun execute(a: Args, ctx: ToolContext): ToolExecution = mcpExecution(
         capability = capability,
+        context = ctx,
+        displayName = displayName,
         serverId = endpoint.serverId,
         storeName = descriptor.name,
         budget = budget,
         costUnits = descriptor.estimatedCostUnits,
         resultStore = resultStore,
         previewChars = previewChars,
-        call = { endpoint.call(descriptor.name, a.o) },
+        call = {
+            // reason 是我们给工具统一加的用意说明;服务端没把它声明成自己的参数时剥掉再发,schema 严格的服务会拒
+            val args = if (def.ownReason || "reason" !in a.o) a.o else JsonObject(a.o - "reason")
+            endpoint.call(descriptor.name, args)
+        },
     )
 }
 
@@ -368,6 +410,7 @@ private class McpSyntheticTool(
     private val resultStore: McpResultStore?,
     private val previewChars: Int,
     private val storeName: String,
+    private val displayName: String,
     private val call: suspend (JsonObject) -> McpResult,
 ) : AgentTool {
     override val verb = Verb.Interact
@@ -378,6 +421,8 @@ private class McpSyntheticTool(
 
     override suspend fun execute(a: Args, ctx: ToolContext): ToolExecution = mcpExecution(
         capability = capability,
+        context = ctx,
+        displayName = displayName,
         serverId = serverId,
         storeName = storeName,
         budget = budget,
@@ -390,6 +435,8 @@ private class McpSyntheticTool(
 
 private suspend fun mcpExecution(
     capability: String,
+    context: ToolContext,
+    displayName: String,
     serverId: String,
     storeName: String,
     budget: McpBudget,
@@ -401,17 +448,44 @@ private suspend fun mcpExecution(
     if (!budget.charge(costUnits)) return ToolExecution(buildJsonObject {
         put("ok", false); put("error", "mcp_cost_limit")
     })
-    val result = call()
-    val long = result.text.length > previewChars
-    val ref = if (long) resultStore?.save(serverId, storeName, result.text) else null
+    // 界面(任务卡片、胶囊)和运行记录据此知道这次调用走的是哪个连接器
+    context.mcpConnector = displayName
+    val finish = context.onMcpCallStarted?.invoke(displayName)
+    val result = try {
+        call()
+    } finally {
+        finish?.invoke()
+    }
+    // 二进制写进任务工作区,结果里给路径和 mime;能看图的模型同时直接看到图片
+    val files = result.attachments.mapIndexed { i, a ->
+        val path = runCatchingLogged("mcp result file write") { resultStore?.saveBytes(serverId, storeName, a.bytes, a.mimeType) }.getOrNull()
+        Triple(i + 1, a, path)
+    }
+    val images = if (!context.config.visionEnabled) emptyList() else result.attachments.filter {
+        it.kind == "image" && mcpMediaType(it.mimeType) in MODEL_IMAGE_TYPES && it.bytes.size <= MODEL_IMAGE_MAX
+    }.map { it.bytes }
+    val text = if (files.isEmpty()) result.text else result.text + files.joinToString("") { (n, a, path) ->
+        "\n[attachment $n: ${a.mimeType}, ${a.bytes.size} bytes, " + (path?.let { "saved to $it" } ?: "not saved") + "]"
+    }
+    val long = text.length > previewChars
+    val ref = if (long) resultStore?.save(serverId, storeName, text) else null
     if (long && ref == null) return ToolExecution(buildJsonObject {
         put("ok", false); put("error", "mcp_result_too_large")
     })
-    val preview = if (long) result.text.take(previewChars) else result.text
+    val preview = if (long) text.takeWhole(previewChars) else text
     return ToolExecution(buildJsonObject {
         put("ok", !result.isError)
         put("text", Untrusted.wrap(preview))
         ref?.let { put("fullResult", it) }
         if (long) put("truncated", true)
-    }, observations = listOf(Observation(ObsKind.Output, preview, source = capability, trust = Trust.Untrusted)))
+        if (files.isNotEmpty()) put("files", JsonArray(files.map { (n, a, path) ->
+            buildJsonObject {
+                put("attachment", n)
+                put("kind", a.kind)
+                put("mimeType", a.mimeType)
+                put("bytes", a.bytes.size)
+                path?.let { put("path", it) }
+            }
+        }))
+    }, images = images, observations = listOf(Observation(ObsKind.Output, preview, source = capability, trust = Trust.Untrusted)))
 }

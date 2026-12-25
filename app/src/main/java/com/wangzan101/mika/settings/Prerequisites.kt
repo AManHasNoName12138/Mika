@@ -1,8 +1,9 @@
 package com.wangzan101.mika.settings
 
-import com.wangzan101.mika.core.shell.BuiltinShellStatus
-import com.wangzan101.mika.core.shell.HelperRestart
-import com.wangzan101.mika.core.shell.PairingChannelHealth
+import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
+import com.wangzan101.mika.core.device.shell.HelperRestart
+import com.wangzan101.mika.core.device.shell.PairingChannelHealth
+import com.wangzan101.mika.core.device.shell.ShizukuPlatformState
 
 enum class AccessibilityState {
     Off,
@@ -23,10 +24,6 @@ data class SystemStatus(
     val resultLowered: Boolean = false,
     /** 「配对」通知频道:配对码填在这里,被关掉或调成不弹出时引导页要说。 */
     val pairingChannel: PairingChannelHealth = PairingChannelHealth.Ready,
-    /** 三个任务通知频道现在的重要程度;为空表示频道还没建。通知页据此显示。 */
-    val attentionImportance: Int? = null,
-    val resultImportance: Int? = null,
-    val progressImportance: Int? = null,
     /** 系统「开发者选项」开着。 */
     val developerOptions: Boolean = false,
     /** 系统「无线调试」开着。 */
@@ -45,11 +42,14 @@ data class SystemStatus(
     val helperRestart: HelperRestart = HelperRestart.None,
     /** 开机后用户还没解锁过一次([android.os.UserManager.isUserUnlocked] 为假):无障碍服务这时本来就绑不上。 */
     val userLocked: Boolean = false,
+    /** Shizuku 的安装、运行和授权状态。 */
+    val shizuku: ShizukuPlatformState = ShizukuPlatformState.Unavailable,
+    /** 无线调试是否已配对;为空表示沿用 [builtinShell]。 */
+    val wirelessPaired: Boolean? = null,
+    /** 此刻是否优先经 Shizuku 启动助手。 */
+    val shizukuStart: Boolean = false,
 )
 
-fun SystemStatus.notificationOverview() = NotificationOverview.of(
-    notificationsAllowed, attentionImportance, resultImportance, progressImportance,
-)
 
 sealed interface Problem {
     /** 安卓 12 以下未启用 Mika 的手机操作能力。 */
@@ -81,6 +81,11 @@ object Prerequisites {
         val canStartTask: Boolean get() = blockers.isEmpty()
         /** 能操作手机 App。 */
         val phoneReady: Boolean get() = problems.none(::phoneOnly)
+        /**
+         * 设置首页顶上提示的那一个:只挑要先处理才能用的问题。通知、焦点这类不挡任务的提醒是偏好,
+         * 在各自那一行和页面里说,不占顶上。
+         */
+        val headline: Problem? get() = problems.firstOrNull { !isWarning(it) }
     }
 
     private fun phoneOnly(p: Problem) = p is Problem.SystemTooOld || p is Problem.PhoneHelper || p is Problem.Accessibility

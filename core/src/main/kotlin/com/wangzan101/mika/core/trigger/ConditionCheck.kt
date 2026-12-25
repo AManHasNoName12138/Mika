@@ -1,6 +1,6 @@
 package com.wangzan101.mika.core.trigger
 
-import com.wangzan101.mika.core.observation.Untrusted
+import com.wangzan101.mika.core.screen.observation.Untrusted
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -25,6 +25,9 @@ data class ConditionDecision(val fire: Boolean, val reason: String?, val next: T
 const val CONDITION_NOT_MET = "condition_not_met"
 const val CONDITION_UNCHANGED = "condition_unchanged"
 const val CONDITION_COOLDOWN = "cooldown"
+const val CONDITION_PLAN_EDITED = "plan_edited"
+/** 用户暂停了条件计划:正在跑的那次检查办完也不再派发动作。 */
+const val CONDITION_PLAN_DISABLED = "plan_disabled"
 
 /**
  * 有效检查之后怎么办。想执行:满足,且每次满足都执行或上次不是满足。

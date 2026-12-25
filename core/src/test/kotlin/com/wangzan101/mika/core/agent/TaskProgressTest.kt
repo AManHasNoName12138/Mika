@@ -1,9 +1,9 @@
 package com.wangzan101.mika.core.agent
 
-import com.wangzan101.mika.core.observation.ObsKind
-import com.wangzan101.mika.core.observation.Observation
-import com.wangzan101.mika.core.observation.Place
-import com.wangzan101.mika.core.record.RunEvent
+import com.wangzan101.mika.core.screen.observation.ObsKind
+import com.wangzan101.mika.core.screen.observation.Observation
+import com.wangzan101.mika.core.screen.observation.Place
+import com.wangzan101.mika.core.run.record.RunEvent
 import com.wangzan101.mika.core.tool.ToolExecution
 import com.wangzan101.mika.core.tool.Verb
 import kotlinx.serialization.json.buildJsonObject
@@ -49,6 +49,35 @@ class TaskProgressTest {
         assertEquals("完成", parsed.text)
     }
 
+    @Test fun invalidConfirmationsAndDuplicatesCannotAdvanceOrRefreshTheChecklist() {
+        val events = mutableListOf<RunEvent>()
+        val tracker = TaskProgressTracker({ 0L }, events::add)
+        fun update(step: Int, json: String) = tracker.accept("<task_progress>$json</task_progress>", step)
+        update(1, """{"criteria":["A","B"]}""")
+        update(2, """{"confirmed":[{"id":1,"evidence":"observed A"}]}""")
+        update(3, """{"confirmed":[{"id":3,"evidence":"out of range"}]}""")
+        update(4, """{"confirmed":[{"id":2,"evidence":"  "}]}""")
+        update(4, """{"criteria":["B","A"]}""")
+        update(5, """{"confirmed":[{"id":1,"evidence":"A again"}]}""")
+        assertEquals(3, events.filterIsInstance<RunEvent.State>().count { it.name == "task_progress_invalid" })
+        assertEquals(2, events.filterIsInstance<RunEvent.Criteria>().size)
+        assertEquals(GoalChecklist(listOf("A", "B"), setOf(1), true), tracker.state(5)?.goals)
+        update(6, """{"confirmed":[{"id":2,"evidence":"observed B"}]}""")
+        assertEquals(GoalChecklist(listOf("A", "B"), setOf(1, 2), false), tracker.state(10)?.goals)
+        assertNull(tracker.pending(10))
+        val saved = RunEvent.decode(RunEvent.encode(events.last())) as RunEvent.Criteria
+        assertEquals(setOf(1, 2), saved.confirmedIds)
+    }
+
+    @Test fun subquantityForSingleGoalDoesNotFinishTheTask() {
+        val tracker = TaskProgressTracker({ 0L }) {}
+        tracker.accept("""<task_progress>{"criteria":["总结五篇笔记"],"metric":{"name":"已读","scope":"part","done":4,"total":5}}</task_progress>""", 1)
+        tracker.accept("""<task_progress>{"metric":{"done":5}}</task_progress>""", 2)
+        assertFalse(tracker.plan.complete)
+        tracker.accept("""总结好了<task_progress>{"confirmed":[{"id":1,"evidence":"已给出三点小结"}]}</task_progress>""", 3)
+        assertTrue(tracker.plan.complete)
+    }
+
     @Test fun malformedProgressIsRemovedAndReportedWithoutBreakingTheReply() {
         val parsed = CompletionPlanBlock.extract("""<task_progress>{"metric":{"done":-1}}</task_progress>继续""")
         assertEquals("继续", parsed.text)
@@ -76,9 +105,11 @@ class TaskProgressTest {
         assertEquals(1, tracker.stale)
         assertFalse(seen("第 2 条", Verb.Scroll))
         assertEquals(0, tracker.stale)
-        assertFalse(seen("第 2 条", Verb.Scroll))
-        assertFalse(seen("第 2 条", Verb.Scroll))
-        assertTrue(seen("第 2 条", Verb.Scroll))
+        // 滚动、滑动没读到新内容不算一次:列表还在加载、滚到底换方向都是正常的长滚动
+        repeat(NewDataTracker.LIMIT * 2) { assertFalse(seen("第 2 条", Verb.Scroll)); assertFalse(seen("第 2 条", Verb.Swipe)) }
+        assertEquals(0, tracker.stale)
+        repeat(NewDataTracker.LIMIT - 1) { assertFalse(seen("第 2 条")) }
+        assertTrue(seen("第 2 条"))
         assertEquals(NewDataTracker.LIMIT, tracker.stale)
     }
 
@@ -87,6 +118,37 @@ class TaskProgressTest {
         assertFalse(tracker.after(Verb.Scroll, exec("旧条目\n新条目 1")))
         assertFalse(tracker.after(Verb.Scroll, exec("新条目 1\n新条目 2")))
         assertEquals(0, tracker.stale)
+    }
+
+    @Test fun newResultsFromOtherToolsAlsoResetTheStreak() {
+        val tracker = NewDataTracker()
+        assertFalse(tracker.after(Verb.Observe, exec("第 1 条")))
+        assertFalse(tracker.after(Verb.Observe, exec("第 1 条")))
+        assertEquals(1, tracker.stale)
+        // 命令跑出新结果、子 Agent 交回新成果:任务仍在推进,不能算进连续的采集重复
+        assertFalse(tracker.after(Verb.RunCommand, exec("测试 1 通过")))
+        assertEquals(0, tracker.stale)
+        assertFalse(tracker.after(Verb.Observe, exec("第 1 条")))
+        assertEquals(1, tracker.stale)
+        assertFalse(tracker.after(Verb.SpawnAgent, exec("子 Agent:检查完成")))
+        assertEquals(0, tracker.stale)
+        // 重复的采集结果仍然累计
+        repeat(NewDataTracker.LIMIT - 1) { assertFalse(tracker.after(Verb.Observe, exec("第 1 条"))) }
+        assertTrue(tracker.after(Verb.Observe, exec("第 1 条")))
+        assertEquals(NewDataTracker.LIMIT, tracker.stale)
+    }
+
+    @Test fun repeatedResultsFromOtherToolsDoNotResetTheStreak() {
+        val tracker = NewDataTracker()
+        assertFalse(tracker.after(Verb.RunCommand, exec("同样的输出")))
+        assertFalse(tracker.after(Verb.Observe, exec("第 1 条")))
+        assertFalse(tracker.after(Verb.Observe, exec("第 1 条")))
+        assertEquals(1, tracker.stale)
+        // 和上次一样的结果不是新进展:既不清零也不递增
+        assertFalse(tracker.after(Verb.RunCommand, exec("同样的输出")))
+        assertEquals(1, tracker.stale)
+        assertFalse(tracker.after(Verb.RunCommand, exec("同样的输出")))
+        assertEquals(1, tracker.stale)
     }
 
     private fun exec(text: String) = ToolExecution(

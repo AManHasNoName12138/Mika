@@ -1,7 +1,7 @@
 package com.wangzan101.mika.core.action
 
-import com.wangzan101.mika.core.gate.ConfirmationRequest
-import com.wangzan101.mika.core.guard.GuardVerdict
+import com.wangzan101.mika.core.safety.gate.ConfirmationRequest
+import com.wangzan101.mika.core.safety.guard.GuardVerdict
 import com.wangzan101.mika.core.tool.ToolExecution
 import kotlinx.serialization.json.JsonObject
 
@@ -18,9 +18,9 @@ interface FollowUp {
 
     /**
      * 不在屏上、工具声明要问的一步([request] 是给用户看的申报):当场问用户,返回用户的决定(同意时 ok 为 true,
-     * 同意已记进确认关卡);问不了人为 null(这一步就不做)。
+     * 同意已记进确认关卡);问不了人为 null(这一步就不做)。[taskWide] 时卡片多给「这次任务内同类都允许」(见 [Risk.taskWide])。
      */
-    suspend fun approve(request: ConfirmationRequest): ToolExecution? = null
+    suspend fun approve(request: ConfirmationRequest, taskWide: Boolean = false): ToolExecution? = null
 
     companion object {
         val NONE = object : FollowUp {}

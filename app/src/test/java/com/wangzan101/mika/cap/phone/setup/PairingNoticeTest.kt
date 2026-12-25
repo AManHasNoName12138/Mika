@@ -3,12 +3,12 @@ package com.wangzan101.mika.cap.phone.setup
 import android.app.NotificationManager
 import org.junit.Rule
 import com.wangzan101.mika.i18n.ChineseTexts
-import com.wangzan101.mika.core.shell.BuiltinShellFailure
-import com.wangzan101.mika.core.shell.BuiltinShellStatus
-import com.wangzan101.mika.core.shell.PairingChannelHealth
-import com.wangzan101.mika.core.shell.PairingDiscovery
-import com.wangzan101.mika.core.shell.PairingScreen
-import com.wangzan101.mika.core.shell.PairingScreenReading
+import com.wangzan101.mika.core.device.shell.BuiltinShellFailure
+import com.wangzan101.mika.core.device.shell.BuiltinShellStatus
+import com.wangzan101.mika.core.device.shell.PairingChannelHealth
+import com.wangzan101.mika.core.device.shell.PairingDiscovery
+import com.wangzan101.mika.core.device.shell.PairingScreen
+import com.wangzan101.mika.core.device.shell.PairingScreenReading
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -55,9 +55,17 @@ class PairingNoticeTest {
         assertTrue(closed.error!!.endsWith("拿新的码，再填一次"))
         // 配对之后的失败请用户回 Mika
         assertEquals(
-            PairingNotice.Problem("连上了,但没能准备好"),
+            PairingNotice.Problem("连上了，但没能准备好"),
             PairingNotice.of(BuiltinShellStatus.Failed(BuiltinShellFailure.HelperStartFailed), PairingDiscovery.Found(5)),
         )
+    }
+
+    @Test
+    fun discoveryAfterAClosedWindowUpdatesTheNoticeOnlyWhenANewPortIsFound() {
+        val failure = BuiltinShellStatus.Failed(BuiltinShellFailure.PairingWindowClosed)
+        val retry = PairingNotice.of(failure, PairingDiscovery.Idle) as PairingNotice.EnterCode
+        assertEquals(retry, PairingNotice.of(failure, PairingDiscovery.Searching))
+        assertEquals(retry.copy(port = 38000), PairingNotice.of(failure, PairingDiscovery.Found(38000)))
     }
 
     /** 配对失效:引导页让用户重新配对,找到配对窗口后和没配对时一样给输入框,还在找时一样先静静备好;没在找时照旧请用户回 Mika。 */

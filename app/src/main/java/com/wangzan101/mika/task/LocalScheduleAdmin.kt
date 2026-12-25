@@ -3,6 +3,8 @@ package com.wangzan101.mika.task
 import android.content.Context
 import com.wangzan101.mika.core.trigger.ScheduleAdmin
 import com.wangzan101.mika.core.trigger.TriggerDefinition
+import com.wangzan101.mika.core.trigger.EditedSchedule
+import com.wangzan101.mika.core.trigger.TriggerEdit
 
 class LocalScheduleAdmin internal constructor(
     private val plans: () -> List<TriggerDefinition>,
@@ -10,6 +12,7 @@ class LocalScheduleAdmin internal constructor(
     private val delete: (String) -> Unit,
     private val changeTime: (String, Long) -> Unit,
     private val executeNow: (String) -> Unit,
+    private val editPlan: (String, String, (TriggerDefinition) -> TriggerEdit) -> EditedSchedule? = { _, _, _ -> null },
 ) : ScheduleAdmin {
     constructor(context: Context) : this(
         { TriggerRuntime.list(context) },
@@ -17,9 +20,11 @@ class LocalScheduleAdmin internal constructor(
         { id -> TriggerRuntime.remove(context, id) },
         { id, atMs -> TriggerRuntime.reschedule(context, id, atMs) },
         { id -> TriggerRuntime.runNow(context, id) },
+        { thread, id, change -> TriggerRuntime.edit(context, thread, id, change) },
     )
 
-    override fun list(threadId: String): List<TriggerDefinition> = plans().filter { it.threadId == threadId }
+    // 计划按设备全局可见,不按对话过滤:抽屉里手动建的计划各挂在一个新建对话下,按对话过滤会让 AI 在别的对话里 list 不到(#478)
+    override fun list(threadId: String): List<TriggerDefinition> = plans()
 
     private fun owned(threadId: String, id: String): Boolean = list(threadId).any { it.id == id }
 
@@ -44,5 +49,11 @@ class LocalScheduleAdmin internal constructor(
         if (!owned(threadId, id)) return false
         executeNow(id)
         return true
+    }
+
+    override fun edit(threadId: String, id: String, change: (TriggerDefinition) -> TriggerEdit): EditedSchedule? {
+        // 编辑要用计划自己所属的对话(全局后不再拿当前对话的 threadId 去匹配)
+        val own = plans().firstOrNull { it.id == id }?.threadId ?: return null
+        return editPlan(own, id, change)
     }
 }

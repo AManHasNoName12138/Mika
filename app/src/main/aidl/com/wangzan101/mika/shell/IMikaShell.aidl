@@ -4,6 +4,7 @@ import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.ParcelFileDescriptor;
 import android.os.Bundle;
+import android.os.IBinder;
 import android.view.Surface;
 
 // 运行在 shell 身份(uid 2000)进程里的常驻服务:经无线调试拉起的内置助手。
@@ -98,7 +99,8 @@ interface IMikaShell {
     // 主屏设备准备,与虚拟屏按键白名单分开;凭据只经 Binder 传入,不经 shell 命令行。
     boolean wakeDevice() = 41;
     boolean dismissDeviceKeyguard() = 42;
-    boolean enterDeviceCredential(int kind, in byte[] credential) = 43;
+    // clear=输入前要回删的已有字符数(空框为 0,避免在部分系统上空框 DEL 关掉密码页)
+    boolean enterDeviceCredential(int kind, in byte[] credential, int clear) = 43;
 
     // 同 getAudioMode / setAudioMuted / setAudioMode,作用在 userId 那份用户里的那份(分身、工作资料);
     // userId 是 Mika 自己的用户时等同原来的几个。PLAY_AUDIO 按包 + 用户分开设,两份互不影响
@@ -118,6 +120,57 @@ interface IMikaShell {
     // 只在 Mika 的虚拟屏、指定的最前面任务里,把可打印 ASCII 作为键盘事件输入;不发送控制字符
     // 0=未发送 1=全部事件已投递 2=投递不确定(可能只输入了前缀)
     int injectAsciiText(int displayId, int taskId, String packageName, String text) = 50;
+
+    // 对 SystemUI 做一次定向点击,用于生物识别优先锁屏页上「用密码解锁」这类回退按钮;不含凭据。
+    boolean revealDeviceCredentialTap(int x, int y) = 51;
+
+    // 通话音频独立于通话控制。0=自动,1=直连运营商音频,2=Android PSTN 重定向。
+    Bundle probeCallAudio(int mode) = 52;
+    // 仅 ACTIVE 运营商通话；owner 每通独立，死亡时停止。下行可读/上行可写的匿名管道均为单声道 PCM16LE。
+    Bundle openCallAudio(int mode, IBinder owner) = 53;
+    void stopCallAudio(IBinder owner) = 54;
+    boolean flushCallAudio(IBinder owner) = 55;
+    Bundle callAudioStats(IBinder owner) = 56;
+
+    // 只读 Download 顶层普通文件。按文件名翻页，打开时只接受单个文件名。
+    Bundle listFiles(String afterName, int limit) = 57;
+    Bundle openFile(String name) = 58;
+    Bundle searchFiles(String name, String extension, long modifiedAfter, long modifiedBefore, int maxResults, int maxEntries, int timeoutMs) = 59;
+    Bundle setDeviceFilePolicy(int protocol, String session, long revision, boolean enabled) = 60;
+
+    // 把工作区里的一个文件分享给一个包:ACTION_SEND + EXTRA_STREAM,content URI 已授权可读;只打开分享页,不发出。
+    int startShareFile(int displayId, String packageName, String uri, String mime, String text) = 61;
+
+    // 原地改变 Mika 虚拟屏尺寸并替换接收画面的 Surface，保留屏上的任务。
+    boolean resizeDisplay(int displayId, in Surface surface, int width, int height, int dpi) = 62;
+
+    // 找同一份 App 的任务,优先指定屏、再主屏、再其他屏。返回 [taskId, displayId],无任务为空,读取失败为 null。
+    @nullable int[] findTaskForPackage(String packageName, int userId, int displayId) = 63;
+
+    // 以 shell 身份读此刻剪贴板的文字(shell 有后台读剪贴板的权限);空的或读不到为 null
+    @nullable String readClipText() = 64;
+
+    // 录系统正在放的声音 seconds 秒,WAV 写进返回的管道;info 里放 source(playback_capture / submix)。开不起来为 null。
+    @nullable ParcelFileDescriptor recordSystemAudio(int seconds, out Bundle info) = 65;
+
+    // 本服务以 root(uid 0)跑着时(Shizuku 的 root 模式):起一个内置助手,它降成 shell 身份后照无线调试起的那样经 provider 交接;
+    // nonce 经新进程的标准输入交过去,不进命令行。不是 root 或起不来返回 false
+    boolean startShellHelper(String apkPath, String packageName, int appUid, String certPin, String nonce) = 66;
+
+    // 实时流式注入单指或多指触摸事件，只发到 Mika 自有屏；抬手和取消等待处理完成。
+    boolean injectTouchEvent(int displayId, int action, long downTime, long eventTime, in int[] pointerIds, in float[] xs, in float[] ys) = 67;
+
+    // 最近一次按键注入(injectKey、injectCtrlKey、injectAsciiText 等)的结果,取值见 core 的 KeyInjection:
+    // 0=还没注入过 1=投递成功 2=被系统以缺 INJECT_EVENTS 拒绝 3=还没注入过、但助手没有 INJECT_EVENTS
+    int keyInjectState() = 68;
+
+    // keys(静音的键:本来那份为包名,另一份为 包名@用户)里的 App 和 Mika 的屏 displayId 上的 App 里,此刻真在出声的键:
+    // 在播且没被任何原因静掉(被 PLAY_AUDIO 拦下的不算)。系统不报播放器静音原因(安卓 14 以前)或读不到时为 null
+    @nullable String[] audibleApps(int displayId, in String[] keys) = 69;
+
+    // PLAY_AUDIO 拦不住时的第二条路:给这份 App(userId 那份)此刻在播的播放器套静音曲线;套上了至少一个返回 true。
+    // 恢复这份 App 的 PLAY_AUDIO 时一并撤掉
+    boolean silencePlayers(String packageName, int userId) = 70;
 
     // 沿用早先定下的销毁事务号;AIDL 要求要么全部方法编号要么都不编号
     void destroy() = 16777114;
