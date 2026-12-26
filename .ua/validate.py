@@ -19,10 +19,24 @@ def main():
     def check(ok, message):
         if not ok: issues.append(message)
     inventory={f['path']:f for f in scan['files']}
+    check(len(inventory)==len(scan['files']), 'Duplicate paths in inventory')
+    check(set(scan['importMap'])==set(inventory), 'Import map coverage differs from inventory')
+    # The scanner counts LF bytes. A final line without a newline is still a
+    # valid source location, including in a one-line Kotlin or resource file.
+    lines={}
+    for path,info in inventory.items():
+        if not (ROOT/path).is_file():
+            continue
+        content=(ROOT/path).read_bytes()
+        newlines=content.count(b'\n')
+        lines[path]=newlines+int(bool(content) and not content.endswith(b'\n'))
+        check(info['sizeLines'] in {newlines, lines[path]}, f'Incorrect scan line count: {path}')
     nodes={n['id']:n for n in graph['nodes']}
     file_nodes={n['id']:n for n in nodes.values() if n['type'] in FILE_TYPES}
     check(len(nodes)==len(graph['nodes']), 'Duplicate node IDs')
     check(set(inventory)=={n['filePath'] for n in file_nodes.values()}, 'File node coverage differs from inventory')
+    primary=collections.Counter(n['filePath'] for n in file_nodes.values() if 'lineRange' not in n)
+    check(primary==collections.Counter(inventory.keys()), 'Expected exactly one primary node per file')
     check(not any(p.startswith('.ua/') for p in inventory), 'Graph artifacts were scanned recursively')
     for n in nodes.values():
         check(n['type'] in NODE_TYPES, f"Invalid node type: {n['id']}")
@@ -32,7 +46,7 @@ def main():
         if p:
             check(p in inventory and (ROOT/p).is_file(), f'Missing source: {p}')
             if 'lineRange' in n:
-                a,b=n['lineRange'];check(p in inventory and 1<=a<=b<=inventory[p]['sizeLines'], f"Invalid line range: {n['id']} {n['lineRange']}")
+                a,b=n['lineRange'];check(p in lines and 1<=a<=b<=lines[p], f"Invalid line range: {n['id']} {n['lineRange']}")
     keys=set();actual=set();connected=set()
     for e in graph['edges']:
         a,b,t=e['source'],e['target'],e['type'];key=(a,b,t)
@@ -45,18 +59,23 @@ def main():
         if t=='imports' and a in nodes and b in nodes:actual.add((nodes[a].get('filePath'),nodes[b].get('filePath')))
     expected={(p,q) for p,targets in scan['importMap'].items() for q in targets if p!=q}
     for pair in sorted(expected-actual):issues.append(f'Missing import: {pair}')
+    for pair in sorted(actual-expected):issues.append(f'Unexpected import: {pair}')
     assigned=collections.Counter()
+    check(len({layer['id'] for layer in graph['layers']})==len(graph['layers']), 'Duplicate layer IDs')
     for layer in graph['layers']:
         check(all(layer.get(k) for k in ['id','name','description','nodeIds']), f"Invalid layer: {layer.get('id')}")
         for i in layer['nodeIds']:assigned[i]+=1;check(i in nodes,f'Dangling layer node: {i}')
-    check(all(assigned[i]==1 for i in file_nodes), 'Every file-level node must belong to exactly one layer')
+    check(set(assigned)==set(file_nodes) and all(count==1 for count in assigned.values()), 'Every file-level node must belong to exactly one layer')
     tour=graph['tour']
     check(5<=len(tour)<=15,'Tour must have 5–15 steps')
     check([s['order'] for s in tour]==list(range(1,len(tour)+1)), 'Non-consecutive tour order')
     for s in tour:
         check(all(s.get(k) for k in ['title','description','nodeIds']), f"Incomplete tour step {s['order']}")
-        check(all(i in nodes for i in s['nodeIds']), f"Dangling tour node in step {s['order']}")
+        check(all(i in file_nodes for i in s['nodeIds']), f"Invalid tour file in step {s['order']}")
+        check(len(set(s['nodeIds']))==len(s['nodeIds']), f"Repeated node in step {s['order']}")
+        check(1<=len(s['nodeIds'])<=5, f"Invalid tour node count in step {s['order']}")
     check(graph['project']['gitCommitHash']==meta['gitCommitHash']==fp['gitCommitHash'], 'Source commit metadata mismatch')
+    check(graph['project']['analyzedAt']==meta['lastAnalyzedAt'], 'Analysis timestamp mismatch')
     check(meta['analyzedFiles']==scan['totalFiles']==len(inventory),'Inventory count mismatch')
     check(set(fp['files'])==set(inventory),'Fingerprint coverage mismatch')
     for p,f in fp['files'].items():

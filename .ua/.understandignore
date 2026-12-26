@@ -82,4 +82,9 @@
 *.xz
 *.so
 *.jar
+*.aar
+*.traineddata
+*.lineage
+*.wav
+*.webp
 .ua/

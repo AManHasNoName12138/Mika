@@ -1,191 +1,163 @@
-# Mika 学习路线
+# Mika 0.1.73 学习路线
 
-Mika 将纯 Kotlin/JVM 核心与 Android 宿主分开。`core` 负责模型、任务循环、工具契约和知识记忆；`app` 提供 Compose 界面、前台服务及手机、网页、沙箱实现。`tools/relay` 是可选的独立 Go 中继。
+[Mika](../README.md) 是一款 Android AI 助手。读源码时可以先跟着一句「下载这张表并计算平均值」走一遍，观察它如何从前台对话进入后台任务，最后把结果交回用户。
 
-这张图表示阅读时的职责联系；具体静态依赖在 [知识图谱](knowledge-graph.json) 中。更详细的原项目说明见 [架构文档](../docs/dev/architecture.md)。
+以下内容对应 [`study-notes` 的合并提交 `085ea2f7`](https://github.com/AManHasNoName12138/Mika/commit/085ea2f7d036bb6d91949d15e01db9d27bbe0f05)。可先看[图谱预览](preview.png)，或按[查看说明](README.md)打开交互图谱。
+
+## 一条消息如何变成任务
 
 ```mermaid
 flowchart TD
-    Input[对话 / 定时 / 电脑 / 渠道] --> Service[TaskService 安卓前台服务]
-    Service --> Center[TaskCenter 排队与并发]
-    Center --> Run[TaskRun 能力装配与收尾]
-    Run --> Loop[AgentLoop 主循环]
-    Inbox[RunInbox 插话与控制信号] --> Loop
-    Loop --> Model[ModelCaller 模型请求]
-    Context[上下文构建与压缩] --> Model
-    Loop --> Action[ActionExecutor 执行与核查]
-    Action --> Tools[ToolDispatcher 工具分发]
-    Tools --> Phone[phone 手机]
-    Tools --> Web[web 网页]
-    Tools --> Sandbox[sandbox 文件与计算]
-    Knowledge[知识 / 技能 / 记忆] --> Run
-    Run --> Records[运行记录 / 对话 / Outbox]
+    Text["文字消息"] --> Desk["DeskLine.reply 与前台模型"]
+    Desk -->|直接回复| Chat["聊天页"]
+    Desk -->|调用派单工具| Dispatch["DeskToolExecutor"]
+    Files["带附件的消息"] -->|dispatchFiles| Dispatch
+    Dispatch -->|提交请求| Port["AppDeskTaskPort 创建子对话"]
+    Port -->|注入的启动回调| Service["TaskService 接收启动请求"]
+    Service --> Launch["TaskLaunchOps 协调排队与启动"]
+    Launch --> Run["TaskRun 装配模型和工具"]
+    Run --> Loop["AgentLoop"]
+    Loop -->|选择下一步| Model["ModelCaller"]
+    Model -->|返回回复或工具请求| Loop
+    Loop -->|单个动作| Action["ActionExecutor 检查与确认"]
+    Action --> Tools["ToolDispatcher 分发工具"]
+    Tools -->|工具结果| Loop
+    Dispatch -.->|登记任务| Front["FrontDesk 跟踪进度"]
+    Run -.->|状态变化| Front
+    Front -->|进展与结果| Chat
 ```
+
+图中实线表示主要处理流程，虚线表示跟踪与通知。`FrontDesk` 负责会话中的任务跟踪，`TaskService` 是 Android 前台服务。两者通过任务端口和状态流联系。
+
+| 想弄清的问题 | 建议从这里读起 |
+| --- | --- |
+| 普通文字和附件在哪里分流？ | 对比 [send](../app/src/main/java/com/wangzan101/mika/chat/ui/DeskChatOps.kt#L263) 与 [sendFiles](../app/src/main/java/com/wangzan101/mika/chat/ui/DeskChatOps.kt#L340)。附件走 [dispatchFiles](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskTurns.kt#L201)，直接准备子任务。 |
+| 谁决定何时派单？ | [DeskLine.reply](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskTurns.kt#L157) 让前台模型回复。出现工具请求时，由 [callTool](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskTurns.kt#L254) 调用前台执行器。[dispatch](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskToolExecutor.kt#L89) 检查用户原话并查重。 |
+| 如何从核心层进入 Android？ | [AppDeskTaskPort](../app/src/main/java/com/wangzan101/mika/frontdesk/AppDeskTaskPort.kt#L116) 实现任务端口。[DeskRegistry](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskRegistry.kt#L67) 注入启动回调，[TaskService.start](../app/src/main/java/com/wangzan101/mika/task/TaskService.kt#L453) 发出 Intent。 |
+| 任务在哪里开始执行？ | 从 [onStartCommand](../app/src/main/java/com/wangzan101/mika/task/TaskService.kt#L163) 读到 [begin](../app/src/main/java/com/wangzan101/mika/task/TaskLaunchOps.kt#L62) 和 [run.execute](../app/src/main/java/com/wangzan101/mika/task/TaskLaunchOps.kt#L249)，再看 [工具装配与主循环启动](../app/src/main/java/com/wangzan101/mika/task/TaskRun.kt#L789)。 |
+| 模型请求如何落到工具？ | [runStep](../core/src/main/kotlin/com/wangzan101/mika/core/agent/AgentLoop.kt#L506) 请求模型。符合条件的读操作可走 [parallelReads](../core/src/main/kotlin/com/wangzan101/mika/core/agent/AgentLoop.kt#L669)。单动作从 [executor.run](../core/src/main/kotlin/com/wangzan101/mika/core/agent/AgentLoop.kt#L720) 进入执行器，再由 [tools.execute](../core/src/main/kotlin/com/wangzan101/mika/core/action/ActionExecutor.kt#L392) 调用分发器。 |
+| 为什么用户能看到进展？ | [派单完成回调](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskRegistry.kt#L110) 开始跟踪任务。[follow](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/FrontDesk.kt#L124) 观察状态，[deliver](../app/src/main/java/com/wangzan101/mika/chat/ui/DeskChatOps.kt#L389) 接收汇报。 |
 
 ## 架构分层
 
-| 层 | 文件级节点数 | 职责 |
+下表按图谱中的文件级节点统计。5,857 个文件各有一个主节点，另外列入 8 个工作流作业、3 个镜像构建阶段和 3 个 Compose 服务，共 5,871 个节点。类与函数通过所属文件定位。
+
+| 架构层 | 节点数 | 主要职责 |
 | --- | ---: | --- |
-| 交互界面层 | 150 | 提供 Jetpack Compose 对话与设置界面、内置浏览器、悬浮胶囊、人工接管和语音输入，把任务状态呈现给用户。 |
-| Android 任务宿主层 | 78 | 通过 MikaApp、TaskService 与 TaskCenter 装配核心能力，管理任务排队、对话持久化、设置和记忆等 Android 存储实现。 |
-| Agent 运行与工具引擎 | 186 | 实现平台无关的 AgentLoop、运行与插话协议、工具调度和唯一动作入口，并统一读屏状态、确认核查、触发器与运行记录。 |
-| 能力与设备适配层 | 259 | 实现 phone、web、sandbox、root 和 MCP 客户端能力及其 Android 端口，承载虚拟屏、无障碍、WebView、ADB、Linux 沙箱、视觉和文件工作区。 |
-| 模型、记忆与知识服务 | 63 | 封装模型调用、OAuth、网络与用量控制，提供提示词加载、记忆、知识目录、技能发现和内置文档处理脚本。 |
-| 远程接入与协议层 | 39 | 连接 Android MCP 服务、核心远程任务协议和微信渠道，并提供 Python CLI、桌面任务台与独立 Go relay 网关。 |
-| 测试与评测层 | 753 | 覆盖 core JVM 单元测试、Android 本地与真机测试、浏览器测试夹具、CLI 和 relay 回归，以及任务评测和模型登录检查工具。 |
-| 提示词、知识资源与文档 | 283 | 保存模型提示词、内置知识与技能 Markdown、测试文本快照、用户和开发者指南、设计原型及第三方许可说明。 |
-| 配置与静态资源 | 482 | 集中 Gradle 配置、Android 清单与多语言和图形资源、评测任务 JSON，以及运行环境、CLI 和 relay 的结构化配置。 |
-| 构建、部署与持续集成 | 27 | 维护 Gradle 启动器、翻译检查与沙箱构建补丁，定义 relay 容器和反向代理部署及 GitHub Actions 作业与构建阶段。 |
+| 前台会话与 Android 界面 | 642 | MikaApp 装配应用服务，MainActivity 承载 Compose 界面。聊天、语音和电话入口可以派发后台任务，FrontDesk 跟踪进度并向会话汇报。 |
+| 任务调度与运行记录 | 99 | TaskService 接收即时或定时任务，任务中心按会话排队并分配手机操作席位，TaskRun 管理执行和结果交付，运行记录用于重启后核对未完成的任务。 |
+| 智能体与工具调度 | 215 | RunAssembler 按任务需求组合能力，AgentLoop 组织上下文并调用模型。ActionExecutor 检查动作，ToolDispatcher 校验参数并转交给具体工具。 |
+| 设备与工具实现 | 595 | 通过无障碍服务、手机助手和虚拟屏读取并操作应用，为智能体提供网页浏览、沙箱命令、文件处理、多媒体和小应用等工具，并支持插件扩展。 |
+| 操作安全与经验学习 | 168 | 执行动作前识别风险并核对用户授权，依据观察记录核查回答，再从任务结果、操作示范和经筛选的通知中提取记忆、技能与应用知识。 |
+| 远程接入与配套程序 | 144 | 手机端通过任务 API、MCP 和消息渠道接收请求，电脑端 CLI 与飞书连接器可派发任务，网页控制台提供只读视图，自建中继或 Tailscale 提供远程连接。 |
+| 内置资源与本地化 | 1,698 | 提供 Android 多语言文案、图标、服务配置和随包网页资源，以及核心模块加载的提示词、模型目录、应用知识与内置技能。 |
+| 测试与行为评测 | 1,847 | 通过 JVM 单测、Android 设备测试、配套程序测试和兼容性自检验证各模块，评测器依据任务记录和屏幕证据核对场景结果。 |
+| 指南与设计规格 | 390 | 收录中英文使用指南、开发说明、界面原型、OpenSpec 变更规格及许可声明，说明功能用法、实现约束与验收条件。 |
+| 构建与部署 | 73 | 管理 Gradle 构建、资源生成和发布脚本，通过 GitHub Actions 运行检查并打包 APK，使用 Docker Compose 和反向代理部署 Go 中继。 |
 
-文件级节点包含2,311个源文件，以及9个CI/容器子组件。类和函数通过 contains 关系归属源文件。
+## 15 步源码导览
 
-## 按顺序阅读
+每一步都能在查看器中定位到相同的文件。以下链接指向本分支的源码。
 
-### 1. 先认识 Mika
+### 1. 认识 Mika 的分工
 
-先读 README，了解 Mika 如何把一句自然语言请求变成手机应用、网页与文件上的操作，并通过后台屏幕让用户继续使用手机。模型由用户配置，任务支持插话、停止和人工接管，这些产品行为会贯穿后面的代码。带着“一条任务怎样从输入走到结果”的问题继续阅读，比先记住目录名称更容易理解各层职责。
+Mika 0.1.73 是一款 Android 助手，用户在聊天里交代任务，Mika 可以在独立屏幕上操作应用。对照 README 和 Gradle 配置看两个模块的分工，app 负责界面与设备接入，core 负责对话、智能体和工具调度。
 
-- [README.md](../README.md)
+[README.md](../README.md) → [architecture.md](../docs/dev/architecture.md) → [settings.gradle.kts](../settings.gradle.kts) → [app/build.gradle.kts](../app/build.gradle.kts)
 
-### 2. 划清核心与宿主
+### 2. 从启动进入聊天
 
-带着产品目标，先用架构文档和 settings.gradle.kts 确认仓库的 core、app 两个模块。core 是纯 Kotlin/JVM 模块，承载平台无关的运行逻辑；app 依赖 core，提供 Android、Compose、AIDL 与原生运行环境的装配。先建立这条边界，后面遇到能力接口和 Android 实现时，就能判断规则放在哪里、设备工作由谁完成。
+沿 AndroidManifest.xml 找到应用入口。MikaApp 创建会话、设备和模型等共享服务，MainActivity 承载 Compose 界面，聊天页通过 ConversationStore 读取保存的对话。
 
-- [architecture.md](../docs/dev/architecture.md)
-- [settings.gradle.kts](../settings.gradle.kts)
-- [build.gradle.kts](../core/build.gradle.kts)
-- [build.gradle.kts](../app/build.gradle.kts)
+[AndroidManifest.xml](../app/src/main/AndroidManifest.xml) → [MikaApp.kt](../app/src/main/java/com/wangzan101/mika/MikaApp.kt) → [MainActivity.kt](../app/src/main/java/com/wangzan101/mika/ui/MainActivity.kt) → [ConversationStore.kt](../app/src/main/java/com/wangzan101/mika/chat/ConversationStore.kt)
 
-### 3. 进入应用与界面
+### 3. 跟进一条文字消息
 
-理解模块边界后，从 MikaApp 看 Android 进程如何延迟创建共享服务，通过 Owner 接口提供手机、网页、沙箱、模型设置与任务环境，并在启动时恢复状态。MainActivity 则负责主题、状态监控、页面导航和分享输入，把用户请求送往相应界面。把应用容器和界面入口连起来，才能继续追踪一次对话如何进入任务服务。
+用户发来“下载这张表并计算平均值”时，DeskChatOps 按会话排队，轮到这条消息就调用 DeskTurns.kt 中的 DeskLine.reply。DeskBrain 结合历史和前台提示词生成回复，需要派单时通过 ReplyContext.callTool 调用 DeskToolExecutor。
 
-- [MikaApp.kt](../app/src/main/java/com/wangzan101/mika/MikaApp.kt)
-- [MainActivity.kt](../app/src/main/java/com/wangzan101/mika/ui/MainActivity.kt)
+[DeskChatOps.kt](../app/src/main/java/com/wangzan101/mika/chat/ui/DeskChatOps.kt) → [DeskTurns.kt](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskTurns.kt) → [DeskBrain.kt](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskBrain.kt) → [front_desk.md](../core/src/main/resources/prompts/roles/front_desk.md) → [DeskToolExecutor.kt](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskToolExecutor.kt)
 
-语言提示：Jetpack Compose 用状态描述界面；阅读入口时，可以分别追踪页面需要的状态和用户操作触发的事件。
+### 4. 把请求交给后台
 
-### 4. 追踪任务生命周期
+DeskToolExecutor 核对用户原话，再调用 DeskTaskPort.dispatch，由 Android 端的 AppDeskTaskPort 创建子会话。若用户直接附上表格，DeskLine.dispatchFiles 会调用 dispatchWithFiles，先准备子会话工作区里的文件。两条路径都通过 DeskRegistry 注入的回调调用 TaskService.start。
 
-沿着界面提交的请求，先看 TaskService 如何用 Android 前台服务承接任务与控制消息，再看 TaskCenter 管理的运行队列和 TaskCenterState 描述的插话状态。ResourceScheduler 单独协调任务之间争用的资源，TaskRun 则装配一次运行、启动 AgentLoop，并在结束后保存记录、交付结果和释放资源。把队列、资源占用和单次运行分开理解，才能判断等待、停止与收尾应由哪一层负责。
+[DeskTools.kt](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskTools.kt) → [DeskTaskPort.kt](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/DeskTaskPort.kt) → [AppDeskTaskPort.kt](../app/src/main/java/com/wangzan101/mika/frontdesk/AppDeskTaskPort.kt) → [DeskRegistry.kt](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskRegistry.kt)
 
-- [TaskService.kt](../app/src/main/java/com/wangzan101/mika/task/TaskService.kt)
-- [TaskCenterState.kt](../app/src/main/java/com/wangzan101/mika/task/TaskCenterState.kt)
-- [ResourceScheduler.kt](../app/src/main/java/com/wangzan101/mika/task/ResourceScheduler.kt)
-- [TaskRun.kt](../app/src/main/java/com/wangzan101/mika/task/TaskRun.kt)
+### 5. 决定任务何时启动
 
-语言提示：阅读 Kotlin 协程代码时，先区分挂起等待与阻塞线程，再关注取消信号和资源释放如何贯穿任务生命周期。
+TaskService 接收启动指令，TaskLaunchOps.kt 按会话和并发上限决定排队或启动 TaskRun.execute。任务第一次操作手机时才向 PhoneSeats 申请名额。浏览网页和运行沙箱命令都不占手机操作名额。
 
-### 5. 理解插话与主循环
+[TaskService.kt](../app/src/main/java/com/wangzan101/mika/task/TaskService.kt) → [TaskLaunchOps.kt](../app/src/main/java/com/wangzan101/mika/task/TaskLaunchOps.kt) → [TaskQueueOps.kt](../app/src/main/java/com/wangzan101/mika/task/TaskQueueOps.kt) → [TaskRun.kt](../app/src/main/java/com/wangzan101/mika/task/TaskRun.kt) → [PhoneSeats.kt](../app/src/main/java/com/wangzan101/mika/task/PhoneSeats.kt)
 
-在单次任务装配完成后，RunInbox 汇集插话、回答、确认、交回与取消信号，负责撤回和收尾时的原子交接。AgentLoop 驱动模型与工具的循环，结合 TaskState 中的运行、等待和终态协议，解释用户为何能在执行途中纠正任务。RunEvent 把过程表示为可落盘的事件，RunSink 要求记录实现隔离写盘错误，让后续观察与验证不因记录故障干扰任务。
+### 6. 为任务装配工具
 
-- [RunInbox.kt](../core/src/main/kotlin/com/wangzan101/mika/core/run/RunInbox.kt)
-- [AgentLoop.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/AgentLoop.kt)
-- [TaskState.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/TaskState.kt)
-- [RunEvent.kt](../core/src/main/kotlin/com/wangzan101/mika/core/record/RunEvent.kt)
-- [RunSink.kt](../core/src/main/kotlin/com/wangzan101/mika/core/record/RunSink.kt)
+TaskRun 先准备模型和提示词，再调用 RunToolStage.kt 中的 assembleTools。RunAssembler 根据任务来源和权限筛选可用能力，RunAgentStage.kt 中的 assembleAgent 把模型、工具和运行记录接入 AgentLoop。
 
-### 6. 跟随一次模型请求
+[RunPrepStages.kt](../app/src/main/java/com/wangzan101/mika/task/RunPrepStages.kt) → [RunToolStage.kt](../app/src/main/java/com/wangzan101/mika/task/RunToolStage.kt) → [RunAssembler.kt](../core/src/main/kotlin/com/wangzan101/mika/core/assembly/RunAssembler.kt) → [RunAgentStage.kt](../app/src/main/java/com/wangzan101/mika/task/RunAgentStage.kt)
 
-主循环需要模型给出下一步，先用 ProviderStore 理解服务商、模型及用途之间的配置关系，再进入 ModelCaller。它组装请求、转发流式输出，协调压缩、重试与模型路由，向循环返回回复和工具调用。结合 ChatModel 的错误约定与 Capabilities 的缓存类型，可以看清模型接入差异的处理边界，下一步再拆开请求中的上下文。
+### 7. 跟随智能体的一轮决策
 
-- [ProviderStore.kt](../app/src/main/java/com/wangzan101/mika/settings/ProviderStore.kt)
-- [ModelCaller.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/ModelCaller.kt)
-- [ChatModel.kt](../core/src/main/kotlin/com/wangzan101/mika/core/model/ChatModel.kt)
-- [Capabilities.kt](../core/src/main/kotlin/com/wangzan101/mika/core/model/Capabilities.kt)
+AgentLoop 通过 ChatModel 请求模型给出下一步，把工具结果带回后续轮次，直到任务结束。等待期间，RunInbox 接收补充说明、回答和确认，TaskState 让界面区分运行中、等待用户和已结束等状态。
 
-### 7. 组织并保留上下文
+[AgentLoop.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/AgentLoop.kt) → [ModelCaller.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/ModelCaller.kt) → [ChatModel.kt](../core/src/main/kotlin/com/wangzan101/mika/core/model/ChatModel.kt) → [RunInbox.kt](../core/src/main/kotlin/com/wangzan101/mika/core/run/RunInbox.kt) → [TaskState.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/TaskState.kt)
 
-接着看 ContextBuilder 如何把系统提示、历史、用户输入、运行状态和工具描述组合成模型上下文，并对照提示词目录说明理解这些文字的分层。ContextLimits 按整份请求计算预算，ContextCompressor 在接近预算时压缩旧消息，为长任务留出空间。再看 ContextRecovery 如何恢复被压缩过程遗漏的用户原话及固定知识、技能规则，就能理解为何节省上下文仍需保留任务依据。
+### 8. 检查并执行动作
 
-- [ContextBuilder.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextBuilder.kt)
-- [ContextLimits.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextLimits.kt)
-- [ContextCompressor.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextCompressor.kt)
-- [ContextRecovery.kt](../core/src/main/kotlin/com/wangzan101/mika/core/agent/ContextRecovery.kt)
-- [README.md](../core/src/main/resources/prompts/README.md)
+AgentLoop 把模型提出的工具调用交给 ActionExecutor 检查，涉及用户确认时由 ConfirmationGate 核对授权范围。获准执行后，ToolDispatcher 查找工具声明、校验参数，再调用对应的 AgentTool。
 
-### 8. 从工具调用到动作
+[ActionExecutor.kt](../core/src/main/kotlin/com/wangzan101/mika/core/action/ActionExecutor.kt) → [OperationGuards.kt](../core/src/main/kotlin/com/wangzan101/mika/core/safety/guard/OperationGuards.kt) → [ConfirmationGate.kt](../core/src/main/kotlin/com/wangzan101/mika/core/safety/gate/ConfirmationGate.kt) → [ToolDispatcher.kt](../core/src/main/kotlin/com/wangzan101/mika/core/tool/ToolDispatcher.kt) → [AgentTool.kt](../core/src/main/kotlin/com/wangzan101/mika/core/tool/AgentTool.kt)
 
-模型给出工具调用后，先从 TaskTools 看 phone、web、sandbox 如何装进同一任务，再用 ToolRegistry 理解按配置开放哪些工具。AgentLoop 将动作交给 ActionExecutor，完成检查、确认和执行后的核查；执行环节再调用 ToolDispatcher，按名称分发并整理动作后的观察。AgentTool 声明只读、写入或可能产生外部后果的性质，因此接下来的三类能力能共用同一套动作入口。
+### 9. 查看工具如何操作设备
 
-- [TaskTools.kt](../core/src/main/kotlin/com/wangzan101/mika/core/assembly/TaskTools.kt)
-- [ToolRegistry.kt](../core/src/main/kotlin/com/wangzan101/mika/core/tool/ToolRegistry.kt)
-- [ToolDispatcher.kt](../core/src/main/kotlin/com/wangzan101/mika/core/tool/ToolDispatcher.kt)
-- [AgentTool.kt](../core/src/main/kotlin/com/wangzan101/mika/core/tool/AgentTool.kt)
-- [ActionExecutor.kt](../core/src/main/kotlin/com/wangzan101/mika/core/action/ActionExecutor.kt)
+手机工具通过 ScreenPort 读取界面和执行手势，AndroidScreen 在虚拟屏上核对动作后的变化。回到表格任务，WebCapability 提供网页下载，SandboxCapability 提供工作区和运行 Python 的环境。
 
-### 9. 连接手机屏幕能力
+[PhoneCapability.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/phone/PhoneCapability.kt) → [ScreenPort.kt](../core/src/main/kotlin/com/wangzan101/mika/core/screen/uistate/ScreenPort.kt) → [AndroidScreen.kt](../app/src/main/java/com/wangzan101/mika/cap/phone/a11y/AndroidScreen.kt) → [WebCapability.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/web/WebCapability.kt) → [SandboxCapability.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/sandbox/SandboxCapability.kt)
 
-承接统一动作入口，PhoneCapability 把屏幕工具、打开应用和链接组织为手机能力，ScreenPort 则定义快照、元素、动作结果及宿主操作契约。再看 PhoneServices 如何提供内置助手、配对、恢复与共享 shell 连接，把核心规则接到 Android 设备服务。AppAccessScreenPort 在读屏和动作边界核对应用归属，说明访问范围为何需要贯穿端口的每个操作。
+### 10. 追溯回答的依据
 
-- [PhoneCapability.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/phone/PhoneCapability.kt)
-- [ScreenPort.kt](../core/src/main/kotlin/com/wangzan101/mika/core/uistate/ScreenPort.kt)
-- [PhoneServices.kt](../app/src/main/java/com/wangzan101/mika/cap/phone/PhoneServices.kt)
-- [AppAccessScreenPort.kt](../core/src/main/kotlin/com/wangzan101/mika/core/uistate/AppAccessScreenPort.kt)
+工具取回网页、文件或命令输出后，EvidenceLedger 保存观察内容，AnswerSources 据此查找回答中事实的来源。RunRecordStore 把 RunEvent 写入 events.jsonl，便于回看计算过程。任务结束后，RunLearning 还可以从成功的做法中起草技能。
 
-语言提示：Kotlin interface 可以表达核心对宿主的要求；先读端口契约，再读实现，有助于把业务规则与 Android 细节分开。
+[EvidenceLedger.kt](../core/src/main/kotlin/com/wangzan101/mika/core/safety/verify/EvidenceLedger.kt) → [AnswerSources.kt](../core/src/main/kotlin/com/wangzan101/mika/core/safety/verify/AnswerSources.kt) → [RunEvent.kt](../core/src/main/kotlin/com/wangzan101/mika/core/run/record/RunEvent.kt) → [RunRecordStore.kt](../app/src/main/java/com/wangzan101/mika/record/RunRecordStore.kt) → [RunLearning.kt](../app/src/main/java/com/wangzan101/mika/task/RunLearning.kt)
 
-### 10. 进入网页与人工接管
+### 11. 把结果送回会话
 
-沿用手机能力的阅读顺序，先看 WebCapability 与 WebPort 如何定义导航、读页、脚本和下载上传，再进入浏览器宿主。LazyWebPort 到首次打开网址才创建网页环境，WebTab 管理 WebView 及加载状态，使只用手机的任务不必提前承担浏览器成本。WebTakeoverPage 把同一个 WebView 移到用户面前并在结束后归还，连接了前面主循环中的接管等待与实际页面操作。
+任务派出后，FrontDesk.track 按任务编号跟踪状态，ReportPolicy 筛选需要汇报的进展、确认请求和结果。当前入口按顺序接收汇报，入口离线时由 DeskNotifier 把结束信息和交付物写回原会话。
 
-- [WebCapability.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/web/WebCapability.kt)
-- [WebPort.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/web/WebPort.kt)
-- [LazyWebPort.kt](../app/src/main/java/com/wangzan101/mika/cap/web/LazyWebPort.kt)
-- [WebTab.kt](../app/src/main/java/com/wangzan101/mika/cap/web/WebTab.kt)
-- [WebTakeoverPage.kt](../app/src/main/java/com/wangzan101/mika/cap/web/WebTakeoverPage.kt)
+[FrontDesk.kt](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/FrontDesk.kt) → [ReportPolicy.kt](../core/src/main/kotlin/com/wangzan101/mika/core/frontdesk/ReportPolicy.kt) → [DeskNotifier.kt](../app/src/main/java/com/wangzan101/mika/frontdesk/DeskNotifier.kt)
 
-### 11. 进入沙箱与工作区
+### 12. 从电脑发起请求
 
-再把视线从屏幕转到文件：SandboxCapability 提供命令、技能脚本与工作区文件，并使用独立的沙箱守卫；SandboxPort 让脚本请求的手机工具回到本任务的动作入口。RuntimePreparer 在后台准备本地运行环境，SandboxTree 协调写入与重置的互斥，再结合沙箱文档理解运行环境如何构建和交付。这样就能把前面的网页下载、附件和后续技能脚本放到同一个文件生命周期中理解。
+电脑端 mika_cli.py 可通过 HTTP 提交任务，RemoteTaskApi 解析请求，RemoteTaskHub 按令牌限制查询和控制范围。外部 AI 也可通过 McpDeskTools 和 ExternalDesk 进入手机端的同一条会话队列，继续跟进任务。
 
-- [SandboxCapability.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/sandbox/SandboxCapability.kt)
-- [SandboxPort.kt](../core/src/main/kotlin/com/wangzan101/mika/core/cap/sandbox/SandboxPort.kt)
-- [RuntimePreparer.kt](../app/src/main/java/com/wangzan101/mika/cap/sandbox/RuntimePreparer.kt)
-- [SandboxTree.kt](../core/src/main/kotlin/com/wangzan101/mika/core/workspace/SandboxTree.kt)
-- [README.md](../tools/sandbox/README.md)
+[mika_cli.py](../companions/mika/scripts/mika_cli.py) → [RemoteTaskApi.kt](../core/src/main/kotlin/com/wangzan101/mika/core/remote/RemoteTaskApi.kt) → [RemoteTaskHub.kt](../app/src/main/java/com/wangzan101/mika/task/RemoteTaskHub.kt) → [McpDeskTools.kt](../core/src/main/kotlin/com/wangzan101/mika/core/mcp/McpDeskTools.kt) → [ExternalDesk.kt](../core/src/main/kotlin/com/wangzan101/mika/core/remote/ExternalDesk.kt)
 
-### 12. 积累知识与个人记忆
+### 13. 用单测核对派单流程
 
-有了工具和文件环境，再看 KnowledgeStore 与 GuideCatalog 如何读取、检索应用知识、站点知识和个人技能，为前面的上下文及能力提供使用方法。MemoryStore 定义个人记忆的存取边界，EncryptedMemoryFile 用加密文件和原子替换承接 Android 持久化，让跨任务信息有明确的保存位置。AppKnowledgeLearning 还把运行结果转成知识草稿与试用阶段，说明经验如何经过版本选择逐步进入后续任务。
+先看 DeskChatOpsTest 如何覆盖附件派单失败，再看 DeskToolExecutorTest 如何验证原话核对规则。接着看任务延迟登记时能否跟踪、智能体能否执行首次工具调用，以及同一条汇报能否只送达一次。
 
-- [KnowledgeStore.kt](../core/src/main/kotlin/com/wangzan101/mika/core/knowledge/KnowledgeStore.kt)
-- [GuideCatalog.kt](../core/src/main/kotlin/com/wangzan101/mika/core/knowledge/GuideCatalog.kt)
-- [MemoryStore.kt](../core/src/main/kotlin/com/wangzan101/mika/core/memory/MemoryStore.kt)
-- [EncryptedMemoryFile.kt](../app/src/main/java/com/wangzan101/mika/memory/EncryptedMemoryFile.kt)
-- [AppKnowledgeLearning.kt](../core/src/main/kotlin/com/wangzan101/mika/core/knowledge/AppKnowledgeLearning.kt)
+[DeskChatOpsTest.kt](../app/src/test/java/com/wangzan101/mika/chat/ui/DeskChatOpsTest.kt) → [DeskToolExecutorTest.kt](../core/src/test/kotlin/com/wangzan101/mika/core/frontdesk/DeskToolExecutorTest.kt) → [AppDeskTaskPortTest.kt](../app/src/test/java/com/wangzan101/mika/frontdesk/AppDeskTaskPortTest.kt) → [AgentLoopTest.kt](../core/src/test/kotlin/com/wangzan101/mika/core/agent/AgentLoopTest.kt) → [FrontDeskTest.kt](../core/src/test/kotlin/com/wangzan101/mika/core/frontdesk/FrontDeskTest.kt)
 
-### 13. 让计划触发任务
+### 14. 在真机评测表格任务
 
-理解一次手动任务后，再看 Triggers 如何原子领取到期窗口、推进下次时间，并通过持久化账本支持恢复后的去重派发。TriggerRuntime 是 Android 闹钟的薄壳，允许广播重复到达；FileTriggerStore 将条件计划的扩展状态单独保存，兼顾旧版读取。这个分工把“何时应当运行”的判断留在可恢复的状态中，把系统唤醒留给宿主，解释定时任务为何不能只依赖一次闹钟回调。
+打开 web-sandbox-csv-mean.json，查看下载 CSV、用 Python 计算 Age 列均值并保留两位小数的要求。沿 EvalRunTest 找到执行入口，再看 RecordedEvidence 如何从运行记录重建观察内容，对照 Scoring 理解评测结果。
 
-- [Triggers.kt](../core/src/main/kotlin/com/wangzan101/mika/core/trigger/Triggers.kt)
-- [TriggerRuntime.kt](../app/src/main/java/com/wangzan101/mika/task/TriggerRuntime.kt)
-- [FileTriggerStore.kt](../app/src/main/java/com/wangzan101/mika/task/FileTriggerStore.kt)
+[eval/README.md](../eval/README.md) → [web-sandbox-csv-mean.json](../eval/tasks/web/web-sandbox-csv-mean.json) → [EvalRunTest.kt](../app/src/androidTest/java/com/wangzan101/mika/eval/EvalRunTest.kt) → [RecordedEvidence.kt](../core/src/main/kotlin/com/wangzan101/mika/core/eval/RecordedEvidence.kt) → [Scoring.kt](../core/src/main/kotlin/com/wangzan101/mika/core/eval/Scoring.kt)
 
-### 14. 从电脑接入任务
+### 15. 对照本地检查与 CI
 
-把前面的任务入口延伸到电脑，先按使用指南区分 CLI + Skill 与 MCP，再区分 USB、Wi-Fi 或 VPN 等连接方式。McpRpc 适配 MCP 的 JSON-RPC 请求，RemoteTaskHub 提供按令牌归属限定的电脑任务视图，让远程请求进入既有任务体系。需要自建中继时，RelayClient 只接收已配对 TLS 网关的请求，部署配置用 relay 与 Caddy 提供 HTTPS 服务。连接可以重建但请求不重放，这一点解释了远程传输恢复为何必须与已经执行的动作分开处理。
+提交改动前，可用 tools/check.sh 分别检查 core、CLI、Android 应用和 Go 中继。GitHub Actions 在拉取请求和推送到 main 时调用同一脚本，Android 作业还会构建调试包、编译设备测试并运行 Lint。
 
-- [computer.md](../docs/computer.md)
-- [McpRpc.kt](../core/src/main/kotlin/com/wangzan101/mika/core/mcp/McpRpc.kt)
-- [RemoteTaskHub.kt](../app/src/main/java/com/wangzan101/mika/task/RemoteTaskHub.kt)
-- [RelayClient.kt](../core/src/main/kotlin/com/wangzan101/mika/core/remote/RelayClient.kt)
-- [compose.yaml](../tools/relay/compose.yaml)
+[check.sh](../tools/check.sh) → [ci.yml](../.github/workflows/ci.yml)
 
-### 15. 用测试验证全链路
+## 用测试核对理解
 
-走完整条任务路径后，用 RunInboxTest 的撤回与取出竞争场景、ContextCompressorTest 的上下文预算场景，以及远程任务真机恢复测试，检验前面读到的关键约定。ci.yml 把 core JVM、Python CLI、Android App 与 Go relay 分成四项作业，执行相关测试、网关集成与调试 APK 构建。结合贡献指南选择对应验证入口，就能把对架构的理解转成修改代码时可重复检查的行为。
+可以先预测结果，再打开对应的测试看断言。
 
-- [RunInboxTest.kt](../core/src/test/kotlin/com/wangzan101/mika/core/run/RunInboxTest.kt)
-- [ContextCompressorTest.kt](../core/src/test/kotlin/com/wangzan101/mika/core/agent/ContextCompressorTest.kt)
-- [RemoteTaskRecoveryDeviceTest.kt](../app/src/androidTest/java/com/wangzan101/mika/task/RemoteTaskRecoveryDeviceTest.kt)
-- [ci.yml](../.github/workflows/ci.yml)
-- [CONTRIBUTING.zh-CN.md](../.github/CONTRIBUTING.zh-CN.md)
+| 场景 | 回归测试 |
+| --- | --- |
+| 派单内容与用户原话不符 | [dispatchRejectsUnverifiedWords](../core/src/test/kotlin/com/wangzan101/mika/core/frontdesk/DeskToolExecutorTest.kt#L104) |
+| 相同任务还在执行时再次派单 | [dispatchSameWordsTwiceReturnsExistingTask](../core/src/test/kotlin/com/wangzan101/mika/core/frontdesk/DeskToolExecutorTest.kt#L145) |
+| 任务数达到并发上限 | [queuedWhenParallelLimitReached](../app/src/test/java/com/wangzan101/mika/frontdesk/AppDeskTaskPortTest.kt#L259) |
+| 工具参数不合法 | [badArgsReturnStructuredError](../core/src/test/kotlin/com/wangzan101/mika/core/tool/ToolDispatcherTest.kt#L129) |
 
-## 使用与验证
-
-在技能仪表盘中按架构层过滤或搜索符号；`tested_by` 指向测试，`documents` 从文档指向被说明对象。`calls` 是带来源说明的静态候选关系。
-
-打开方式和本地校验命令见 [图谱说明](README.md)；范围与解析限制见 [分析报告](analysis-report.json)。
+完整的开发资料见[项目开发文档](../docs/dev/README.md)。各项检查由 [tools/check.sh](../tools/check.sh) 统一定义。图谱中的 `calls` 包含静态推断，排查实际行为时请结合源码和测试。详见[分析报告](analysis-report.json)。

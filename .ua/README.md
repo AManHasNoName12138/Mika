@@ -1,25 +1,31 @@
 # Mika 中文知识图谱
 
-使用 [Understand-Anything 的 understand 技能](https://github.com/Egonex-AI/Understand-Anything/blob/a6ea4024767df85ce4f99140d4f12ecfc5a81eb6/understand-anything-plugin/skills/understand/SKILL.md)生成，源码基准为 `f3bbbdf92caeb4259d55922e12f61f6da11469fd`，工具固定在 `a6ea4024767df85ce4f99140d4f12ecfc5a81eb6`（版本号 `2.9.8`）。
+[源码导览](STUDY_GUIDE.md) · [查看预览](preview.png) · [分析报告](analysis-report.json) · [校验结果](validation-report.json)
 
-已生成并校验：**2,311 个文件、13,496 个节点、36,352 条关系、10 个架构层、15 步中文导览**。
+本图谱覆盖 Mika **0.1.73**，基于 [`study-notes` 合并提交 `085ea2f7`](https://github.com/AManHasNoName12138/Mika/commit/085ea2f7d036bb6d91949d15e01db9d27bbe0f05) 生成。该提交已合入 [上游 `main` 的 `35e2c485`](https://github.com/wangzan101/Mika/commit/35e2c485a9fa56d48c6aa841818905e9aa8857c1)。
 
-结构、路径、行号、导入关系、层归属与源码指纹检查通过；静态调用及深度语义复核的范围见 [分析报告](analysis-report.json)。
+**5,857 个文件、35,774 个节点、101,080 条关系、10 个架构层、15 步中文导览**。
 
-## 查看
+首次阅读可以从[一条消息如何变成任务](STUDY_GUIDE.md)开始。想找某项功能的实现时，在查看器中搜索 `DeskToolExecutor`、`TaskRun` 或 `AgentLoop`，沿导入、调用和测试关系查看关联文件。
 
-安装技能后，在本仓库运行 `/understand-dashboard`。使用启动日志中的完整 URL，保留 `?token=...` 参数。
+## 交互查看
 
-也可以使用固定版本的独立查看器（需要 Node.js ≥22）：
+在已安装 Understand Anything 的环境中，从仓库根目录运行 `/understand-dashboard`。也可在仓库根目录使用 Node.js 22 或更高版本启动固定版本的独立查看器。
 
 ```bash
-npx --yes https://github.com/Egonex-AI/Understand-Anything/releases/download/v2.9.8/understand-anything-viewer.tgz /absolute/path/to/Mika
+npx --yes https://github.com/Egonex-AI/Understand-Anything/releases/download/v2.9.8/understand-anything-viewer.tgz "$PWD"
 ```
 
-也可以直接从固定工具源码启动（Node.js ≥22、pnpm ≥10）：
+在本机浏览器中打开启动日志给出的完整地址，保留 `?token=...` 参数。图谱较大，GitHub 的文件预览可能无法直接显示完整 JSON。
+
+<details>
+<summary>从固定版本的工具源码启动查看器</summary>
+
+需要 Node.js 22 或更高版本及 pnpm 10 或更高版本。以下命令从 Mika 仓库根目录开始，在同级目录准备工具。
 
 ```bash
-MIKA_REPO=/absolute/path/to/Mika
+MIKA_REPO="$PWD"
+cd ..
 git clone https://github.com/Egonex-AI/Understand-Anything.git understand-anything
 cd understand-anything
 git checkout a6ea4024767df85ce4f99140d4f12ecfc5a81eb6
@@ -30,31 +36,38 @@ cd packages/dashboard
 GRAPH_DIR="$MIKA_REPO" pnpm exec vite --host 127.0.0.1
 ```
 
-## 产物
+</details>
 
-| 文件 | 用途 |
+## 数据与校验
+
+| 文件 | 内容 |
 | --- | --- |
-| [knowledge-graph.json](knowledge-graph.json) | 节点、关系、架构层及中文学习导览 |
-| [STUDY_GUIDE.md](STUDY_GUIDE.md) | 可直接在 GitHub 阅读的架构概览与学习路线 |
-| [UA_ONBOARDING.md](../docs/UA_ONBOARDING.md) | onboard 技能生成的开发者入门指南、文件地图与复杂度热点 |
-| [analysis-report.json](analysis-report.json) | 分析来源、覆盖范围与限制 |
-| [validation-report.json](validation-report.json) | 结构、覆盖、导入关系与指纹校验结果 |
-| [graph-review.json](graph-review.json) | 官方校验结果及无连接节点提示 |
-| [viewer-check.json](viewer-check.json) | Chromium 中的图谱加载与导览检查结果 |
-| [preview.png](preview.png) | 查看器的中文导览预览 |
-| [fingerprints.json](fingerprints.json) | 官方结构指纹，供增量更新使用 |
-| [intermediate/scan-result.json](intermediate/scan-result.json) | 官方文件清单和内部导入关系 |
-| [meta.json](meta.json) | 分析时间与源码提交 |
-| [config.json](config.json) | 中文输出偏好，未开启提交时自动更新 |
+| [knowledge-graph.json](knowledge-graph.json) | 节点、关系、架构层及导览 |
+| [STUDY_GUIDE.md](STUDY_GUIDE.md) | 可在 GitHub 阅读的流程图、源码链接与验证场景 |
+| [analysis-report.json](analysis-report.json) | 生成过程、解析范围、批次记录与已知限制 |
+| [validation-report.json](validation-report.json) | 文件覆盖、节点与边类型、源码行号、内部导入及指纹核对结果 |
+| [graph-review.json](graph-review.json) | 技能内置检查结果和无连接节点清单 |
+| [viewer-check.json](viewer-check.json) | Chromium 加载图谱和中文导览的检查结果 |
+| [preview.png](preview.png) | 当前图谱的查看器截图 |
+| [fingerprints.json](fingerprints.json) | 下一次增量分析使用的文件指纹 |
+| [intermediate/scan-result.json](intermediate/scan-result.json) | 文件清单及内部导入映射 |
+| [meta.json](meta.json) | 被分析的源码提交和时间 |
+| [config.json](config.json) | 中文输出偏好，关闭自动更新 |
+| [.understandignore](.understandignore) | 排除的二进制类型和生成目录 |
 
-保留源码、测试、文档和资源，排除默认忽略项、5个二进制文件及 `.ua/` 自身。
-原始标识符与路径不改，说明使用中文。图谱结合静态解析、源码注释和语义审阅；函数/类按重要性筛选，动态调用不保证穷举，具体解析限制见报告。
+[旧版入门指南](https://github.com/AManHasNoName12138/Mika/blob/9d1b9c899649abe28cd24b3ba357186cdce5a474/docs/UA_ONBOARDING.md) 对应上次分析的源码布局。0.1.73 的目录、任务入口与配套程序请参考本次[源码导览](STUDY_GUIDE.md)。
 
-官方检查提示759个节点尚无关系连接，主要涉及配置、资源和文档；这些节点仍可搜索和按层浏览。另有435个文件未获得官方结构解析结果，仍保留文件节点及内容指纹。
+## 覆盖范围
 
-## 校验与更新
+采用 [Understand Anything 的 understand 技能](https://github.com/Egonex-AI/Understand-Anything/blob/a6ea4024767df85ce4f99140d4f12ecfc5a81eb6/understand-anything-plugin/skills/understand/SKILL.md)，版本 `2.9.8`，工具提交 `a6ea4024767df85ce4f99140d4f12ecfc5a81eb6`。本次全量扫描保留了测试、配置、文档和资源，按工具默认规则及仓库忽略规则排除二进制资源、生成目录等内容。
 
-在仓库根目录运行 `python3 .ua/validate.py`，检查完整文件覆盖、节点ID、行号、引用、导入关系、层与导览，以及源码指纹。
+- 扫描范围内的 5,857 个文件均有文件节点和内容指纹。6,242 条内部导入关系已与扫描清单逐条核对。
+- 内置结构提取器对 1,626 个文件没有返回符号结构，主要是 XML、HTML 和文本。它们仍可按文件浏览。图谱另用 Kotlin 2.1.20 的语法树核对声明和行号。
+- 类与函数经过筛选。`calls` 包含静态候选，运行时回调、重载和动态分发需结合实现核实。`tested_by` 表示测试关联，无法据此计算覆盖率。
+- 223 个节点缺少可验证的关系，仍可按文件名和架构层查找。具体清单见[内置检查结果](graph-review.json)。
 
-源码变化后运行 `/understand --language zh`；需要全量重建时添加 `--full`。更新后将图谱、元数据、指纹与清单一起提交。
-图谱内的提交号表示被分析的源码，保存图谱产生的后续提交不改变这个基准。
+## 更新
+
+在仓库根目录运行 `python3 .ua/validate.py` 可复核图谱、扫描清单与当前源码。重新分析时使用 `/understand --language zh`，需要全量重建时加 `--full`。更新后请一并核对学习路线、预览和报告。
+
+`meta.json` 的 `gitCommitHash` 指向被分析的源码提交。后续仅提交图谱产物的提交不会改变这个基准。
